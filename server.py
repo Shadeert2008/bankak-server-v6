@@ -1,5 +1,6 @@
 import os
 import json
+import traceback
 from flask import Flask, request, jsonify, render_template_string, session, redirect, url_for
 import firebase_admin
 from firebase_admin import credentials, auth, db
@@ -7,15 +8,49 @@ from firebase_admin import credentials, auth, db
 app = Flask(__name__)
 app.secret_key = "super_secret_admin_key_1337_shadow"
 
-# --- إعداد Firebase Admin ---
-# تأكد من وجود ملف serviceAccountKey.json في نفس المجلد
-try:
-    cred = credentials.Certificate("serviceAccountKey.json")
-    firebase_admin.initialize_app(cred, {
-        'databaseURL': 'https://bok-admin-21318-default-rtdb.firebaseio.com'
-    })
-except Exception as e:
-    print(f"خطأ في تهيئة Firebase: {e}")
+# ==========================================
+# إعداد Firebase Admin بشكل آمن ومصحح
+# ==========================================
+def init_firebase():
+    # قائمة بالمسارات المحتملة (شاملة مسار Render السري)
+    possible_paths = [
+        "serviceAccountKey.json",
+        "/etc/secrets/serviceAccountKey.json",
+        os.path.join(os.getcwd(), "serviceAccountKey.json")
+    ]
+    
+    key_path = None
+    for path in possible_paths:
+        if os.path.exists(path):
+            key_path = path
+            break
+            
+    if not key_path:
+        print("❌ خطأ: لم يتم العثور على ملف serviceAccountKey.json في أي مسار.")
+        return False
+
+    try:
+        print(f"⏳ محاولة قراءة الملف من: {key_path}")
+        with open(key_path, 'r', encoding='utf-8') as f:
+            creds_dict = json.load(f)
+        
+        # إصلاح جوهري: تحويل \n الحرفية إلى سطر جديد حقيقي لتجنب خطأ JWT
+        if 'private_key' in creds_dict:
+            creds_dict['private_key'] = creds_dict['private_key'].replace('\\n', '\n')
+            
+        cred = credentials.Certificate(creds_dict)
+        firebase_admin.initialize_app(cred, {
+            'databaseURL': 'https://bok-admin-21318-default-rtdb.firebaseio.com'
+        })
+        print("✅ تم الاتصال بـ Firebase بنجاح.")
+        return True
+    except Exception as e:
+        print(f"❌ خطأ في تهيئة Firebase: {e}")
+        traceback.print_exc()
+        return False
+
+# محاولة التهيئة عند بدء التشغيل
+init_firebase()
 
 # ==========================================
 # 1. واجهات لوحة التحكم (API)
@@ -58,7 +93,7 @@ def add_user():
             "password": pin,
             "firebaseUid": user.uid
         })
-        return jsonify({"message": f"تم إنشاء الحساب {account} بنجاح"})
+        return jsonify({"message": f"✅ تم إنشاء الحساب {account} بنجاح"})
     except auth.EmailAlreadyExistsError:
         # تحديث البيانات إذا كان الحساب موجوداً
         db.reference(f'users/{account}').update({
@@ -66,9 +101,9 @@ def add_user():
             "balance": balance,
             "password": pin
         })
-        return jsonify({"message": "تم تحديث بيانات الحساب بنجاح"})
+        return jsonify({"message": f"✅ تم تحديث بيانات الحساب {account} بنجاح"})
     except Exception as e:
-        return jsonify({"message": f"خطأ: {str(e)}"}), 500
+        return jsonify({"message": f"❌ خطأ: {str(e)}"}), 500
 
 @app.route('/api/charge', methods=['POST'])
 def charge():
@@ -81,9 +116,9 @@ def charge():
         current = ref.get() or 0
         new_balance = float(current) + amount
         ref.set(new_balance)
-        return jsonify({"message": f"تم شحن {amount} للحساب {account}. الرصيد الجديد: {new_balance}"})
+        return jsonify({"message": f"✅ تم شحن {amount} للحساب {account}. الرصيد الجديد: {new_balance}"})
     except Exception as e:
-        return jsonify({"message": f"خطأ: {str(e)}"}), 500
+        return jsonify({"message": f"❌ خطأ: {str(e)}"}), 500
 
 @app.route('/api/delete_user', methods=['POST'])
 def delete_user():
@@ -92,9 +127,9 @@ def delete_user():
     try:
         # حذف من Realtime DB
         db.reference(f'users/{account}').delete()
-        return jsonify({"message": f"تم حذف الحساب {account}"})
+        return jsonify({"message": f"🗑️ تم حذف الحساب {account}"})
     except Exception as e:
-        return jsonify({"message": f"خطأ: {str(e)}"}), 500
+        return jsonify({"message": f"❌ خطأ: {str(e)}"}), 500
 
 # ==========================================
 # 2. واجهة لوحة التحكم (Frontend)
@@ -253,7 +288,6 @@ DASHBOARD_TEMPLATE = """
 def admin_panel():
     if request.method == 'POST':
         password = request.form.get('password')
-        # غير كلمة المرور هنا
         if password == 'shadow@2008':
             session['logged_in'] = True
             return redirect(url_for('admin_panel'))
