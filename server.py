@@ -44,7 +44,11 @@ def create_user_rest(account, password, name, balance):
         "name": name,
         "balance": float(balance),
         "password": password,
-        "firebaseUid": firebase_uid
+        "firebaseUid": firebase_uid,
+        "status": "active",       # حالة الحساب
+        "active": True,           # تأكيد أن الحساب نشط
+        "is_blocked": False,      # تأكيد أن الحساب غير محظور
+        "blocked": False          # تأكيد إضافي
     }
     db_response = requests.put(db_url(f"users/{account}"), json=data, timeout=10)
     if db_response.status_code != 200:
@@ -70,7 +74,8 @@ def get_users():
                 "account": account,
                 "name": details.get('name', 'غير معروف'),
                 "balance": details.get('balance', 0),
-                "password": details.get('password', '')
+                "password": details.get('password', ''),
+                "status": details.get('status', 'active')
             })
         user_list.sort(key=lambda x: x['name'])
         return jsonify({"users": user_list})
