@@ -9,10 +9,9 @@ app = Flask(__name__)
 app.secret_key = "super_secret_admin_key_1337_shadow"
 
 # ==========================================
-# إعداد Firebase Admin بشكل آمن ومصحح
+# إعداد Firebase Admin مع تصحيح تلقائي للمفتاح
 # ==========================================
 def init_firebase():
-    # قائمة بالمسارات المحتملة (شاملة مسار Render السري)
     possible_paths = [
         "serviceAccountKey.json",
         "/etc/secrets/serviceAccountKey.json",
@@ -34,10 +33,23 @@ def init_firebase():
         with open(key_path, 'r', encoding='utf-8') as f:
             creds_dict = json.load(f)
         
-        # إصلاح جوهري: تحويل \n الحرفية إلى سطر جديد حقيقي لتجنب خطأ JWT
+        # إصلاح جوهري وقوي للمفتاح الخاص (تنظيف وإعادة تنسيق)
         if 'private_key' in creds_dict:
-            creds_dict['private_key'] = creds_dict['private_key'].replace('\\n', '\n')
+            pk = creds_dict['private_key']
+            # إزالة أي مسافات أو أسطر جديدة قد تكون تلفت أثناء النسخ
+            pk = pk.replace("\\n", "").replace("\n", "").replace("\r", "").replace(" ", "")
+            # إزالة الهيدر والفوتر إذا كانا موجودين
+            pk = pk.replace("-----BEGIN PRIVATE KEY-----", "").replace("-----END PRIVATE KEY-----", "")
             
+            # إعادة بناء المفتاح بالتنسيق الصحيح (64 حرف في كل سطر)
+            formatted_key = "-----BEGIN PRIVATE KEY-----\n"
+            for i in range(0, len(pk), 64):
+                formatted_key += pk[i:i+64] + "\n"
+            formatted_key += "-----END PRIVATE KEY-----\n"
+            
+            creds_dict['private_key'] = formatted_key
+            print("✅ تم إعادة تنسيق المفتاح الخاص بنجاح.")
+
         cred = credentials.Certificate(creds_dict)
         firebase_admin.initialize_app(cred, {
             'databaseURL': 'https://bok-admin-21318-default-rtdb.firebaseio.com'
@@ -49,7 +61,7 @@ def init_firebase():
         traceback.print_exc()
         return False
 
-# محاولة التهيئة عند بدء التشغيل
+# محاولة التهيئة
 init_firebase()
 
 # ==========================================
@@ -68,7 +80,6 @@ def get_users():
                 "balance": details.get('balance', 0),
                 "password": details.get('password', '')
             })
-        # ترتيب أبجدي
         user_list.sort(key=lambda x: x['name'])
         return jsonify({"users": user_list})
     except Exception as e:
@@ -84,9 +95,7 @@ def add_user():
     email = f"{account}@bankak.app"
     
     try:
-        # إنشاء مستخدم في Firebase Auth
         user = auth.create_user(email=email, password=pin, display_name=name)
-        # كتابة البيانات في Realtime DB
         db.reference(f'users/{account}').set({
             "name": name,
             "balance": balance,
@@ -95,7 +104,6 @@ def add_user():
         })
         return jsonify({"message": f"✅ تم إنشاء الحساب {account} بنجاح"})
     except auth.EmailAlreadyExistsError:
-        # تحديث البيانات إذا كان الحساب موجوداً
         db.reference(f'users/{account}').update({
             "name": name,
             "balance": balance,
@@ -125,7 +133,6 @@ def delete_user():
     data = request.json
     account = data.get('account')
     try:
-        # حذف من Realtime DB
         db.reference(f'users/{account}').delete()
         return jsonify({"message": f"🗑️ تم حذف الحساب {account}"})
     except Exception as e:
