@@ -39,7 +39,7 @@ def create_user_rest(account, password, name, balance):
     except requests.exceptions.RequestException as e:
         raise Exception(f"Network error: {str(e)}")
     
-    # 2. كتابة البيانات في Realtime Database
+    # 2. كتابة البيانات في Realtime Database في المسارين
     data = {
         "name": name,
         "balance": float(balance),
@@ -48,11 +48,20 @@ def create_user_rest(account, password, name, balance):
         "status": "active",       # حالة الحساب
         "active": True,           # تأكيد أن الحساب نشط
         "is_blocked": False,      # تأكيد أن الحساب غير محظور
-        "blocked": False          # تأكيد إضافي
+        "blocked": False,         # تأكيد إضافي
+        "isBanned": False,        # حقل إضافي محتمل
+        "banned": False           # حقل إضافي محتمل
     }
-    db_response = requests.put(db_url(f"users/{account}"), json=data, timeout=10)
-    if db_response.status_code != 200:
-        raise Exception(f"Database write failed: {db_response.status_code}")
+    
+    # حفظ في مسار users (لعمليات التحويل)
+    db_response_users = requests.put(db_url(f"users/{account}"), json=data, timeout=10)
+    if db_response_users.status_code != 200:
+        raise Exception(f"Database write failed (users): {db_response_users.status_code}")
+        
+    # حفظ في مسار bankak (لتسجيل الدخول)
+    db_response_bankak = requests.put(db_url(f"bankak/{account}"), json=data, timeout=10)
+    if db_response_bankak.status_code != 200:
+        raise Exception(f"Database write failed (bankak): {db_response_bankak.status_code}")
     
     return firebase_uid
 
@@ -111,10 +120,9 @@ def charge():
         
         new_balance = float(current) + amount
         
-        # تحديث الرصيد
-        update_response = requests.put(db_url(f"users/{account}/balance"), json=new_balance, timeout=10)
-        if update_response.status_code != 200:
-            raise Exception("Failed to update balance")
+        # تحديث الرصيد في المسارين
+        requests.put(db_url(f"users/{account}/balance"), json=new_balance, timeout=10)
+        requests.put(db_url(f"bankak/{account}/balance"), json=new_balance, timeout=10)
         
         return jsonify({"message": f"✅ تم شحن {amount} للحساب {account}. الرصيد الجديد: {new_balance}"})
     except Exception as e:
@@ -126,16 +134,15 @@ def delete_user():
         data = request.json
         account = data.get('account')
         
-        response = requests.delete(db_url(f"users/{account}"), timeout=10)
-        if response.status_code != 200:
-            raise Exception("Failed to delete")
+        requests.delete(db_url(f"users/{account}"), timeout=10)
+        requests.delete(db_url(f"bankak/{account}"), timeout=10)
             
         return jsonify({"message": f"🗑️ تم حذف الحساب {account}"})
     except Exception as e:
         return jsonify({"message": f"❌ خطأ: {str(e)}"}), 500
 
 # ==========================================
-# 3. واجهة لوحة التحكم (Frontend)
+# 3. واجهة لوحة التحكم (Frontend) - نفس الكود السابق
 # ==========================================
 
 LOGIN_TEMPLATE = """
