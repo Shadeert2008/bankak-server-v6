@@ -1,62 +1,69 @@
 import os
-import json
-import traceback
+import requests
 from flask import Flask, request, jsonify, render_template_string, session, redirect, url_for
-import firebase_admin
-from firebase_admin import credentials, auth, db
 
 app = Flask(__name__)
 app.secret_key = "super_secret_admin_key_1337_shadow"
 
-# --- دالة تهيئة Firebase (آمنة للعمال) ---
-def init_firebase():
-    if firebase_admin._apps:
-        return True # تم التهيئة مسبقاً في هذا العامل
-        
-    possible_paths = ["serviceAccountKey.json", "/etc/secrets/serviceAccountKey.json"]
-    key_path = next((p for p in possible_paths if os.path.exists(p)), None)
-    
-    if not key_path:
-        print("❌ خطأ: لم يتم العثور على ملف serviceAccountKey.json", flush=True)
-        return False
-
-    try:
-        with open(key_path, 'r', encoding='utf-8') as f:
-            creds_dict = json.load(f)
-        
-        if 'private_key' in creds_dict:
-            # إصلاح تنسيق المفتاح لضمان قبوله
-            pk = creds_dict['private_key'].replace('\\n', '\n')
-            creds_dict['private_key'] = pk
-            
-        cred = credentials.Certificate(creds_dict)
-        firebase_admin.initialize_app(cred, {
-            'databaseURL': 'https://bok-admin-21318-default-rtdb.firebaseio.com'
-        })
-        print("✅ تم تهيئة Firebase بنجاح داخل العامل!", flush=True)
-        return True
-    except Exception as e:
-        print(f"❌ فشل الاتصال بـ Firebase: {e}", flush=True)
-        traceback.print_exc()
-        return False
-
-# تهيئة مبدئية عند بدء التشغيل
-init_firebase()
-
-# --- ضمان التهيئة لكل طلب (لكل عامل Gunicorn) ---
-@app.before_request
-def before_request():
-    if not firebase_admin._apps:
-        init_firebase()
+# --- إعدادات Firebase (بدون مفتاح خدمة) ---
+API_KEY = "AIzaSyCaKDbVZ8O7CQ8rWAqPhWBt0lu_aicHB9U"
+DATABASE_URL = "https://bok-admin-21318-default-rtdb.firebaseio.com"
 
 # ==========================================
-# 1. واجهات لوحة التحكم (API)
+# 1. دوال Firebase REST API
+# ==========================================
+
+def db_url(path):
+    return f"{DATABASE_URL}/{path}.json"
+
+def create_user_rest(account, password, name, balance):
+    """إنشاء مستخدم باستخدام Firebase REST API"""
+    email = f"{account}@bankak.app"
+    
+    # 1. محاولة إنشاء المستخدم في Firebase Auth
+    signup_url = f"https://identitytoolkit.googleapis.com/v1/accounts:signUp?key={API_KEY}"
+    payload = {"email": email, "password": password, "returnSecureToken": True}
+    
+    try:
+        response = requests.post(signup_url, json=payload, timeout=10)
+        if response.status_code == 200:
+            firebase_uid = response.json().get("localId")
+        else:
+            # المستخدم موجود مسبقاً، حاول تسجيل الدخول
+            signin_url = f"https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key={API_KEY}"
+            signin_response = requests.post(signin_url, json=payload, timeout=10)
+            if signin_response.status_code != 200:
+                error_msg = signin_response.json().get('error', {}).get('message', 'خطأ غير معروف')
+                raise Exception(f"Authentication failed: {error_msg}")
+            firebase_uid = signin_response.json().get("localId")
+    except requests.exceptions.RequestException as e:
+        raise Exception(f"Network error: {str(e)}")
+    
+    # 2. كتابة البيانات في Realtime Database
+    data = {
+        "name": name,
+        "balance": float(balance),
+        "password": password,
+        "firebaseUid": firebase_uid
+    }
+    db_response = requests.put(db_url(f"users/{account}"), json=data, timeout=10)
+    if db_response.status_code != 200:
+        raise Exception(f"Database write failed: {db_response.status_code}")
+    
+    return firebase_uid
+
+# ==========================================
+# 2. واجهات لوحة التحكم (API)
 # ==========================================
 
 @app.route('/api/users', methods=['GET'])
 def get_users():
     try:
-        users = db.reference('users').get() or {}
+        response = requests.get(db_url("users"), timeout=10)
+        if response.status_code != 200:
+            raise Exception(f"Failed to fetch users: {response.status_code}")
+        
+        users = response.json() or {}
         user_list = []
         for account, details in users.items():
             user_list.append({
@@ -68,7 +75,6 @@ def get_users():
         user_list.sort(key=lambda x: x['name'])
         return jsonify({"users": user_list})
     except Exception as e:
-        traceback.print_exc()
         return jsonify({"error": str(e)}), 500
 
 @app.route('/api/add_user', methods=['POST'])
@@ -79,25 +85,10 @@ def add_user():
         name = data.get('name')
         pin = data.get('pin')
         balance = float(data.get('balance', 0))
-        email = f"{account}@bankak.app"
         
-        user = auth.create_user(email=email, password=pin, display_name=name)
-        db.reference(f'users/{account}').set({
-            "name": name,
-            "balance": balance,
-            "password": pin,
-            "firebaseUid": user.uid
-        })
+        create_user_rest(account, pin, name, balance)
         return jsonify({"message": f"✅ تم إنشاء الحساب {account} بنجاح"})
-    except auth.EmailAlreadyExistsError:
-        db.reference(f'users/{account}').update({
-            "name": name,
-            "balance": balance,
-            "password": pin
-        })
-        return jsonify({"message": f"✅ تم تحديث بيانات الحساب {account} بنجاح"})
     except Exception as e:
-        traceback.print_exc()
         return jsonify({"message": f"❌ خطأ: {str(e)}"}), 500
 
 @app.route('/api/charge', methods=['POST'])
@@ -107,13 +98,21 @@ def charge():
         account = data.get('account')
         amount = float(data.get('amount', 0))
         
-        ref = db.reference(f'users/{account}/balance')
-        current = ref.get() or 0
+        # جلب الرصيد الحالي
+        bal_response = requests.get(db_url(f"users/{account}/balance"), timeout=10)
+        current = bal_response.json() if bal_response.status_code == 200 else 0
+        if current is None:
+            current = 0
+        
         new_balance = float(current) + amount
-        ref.set(new_balance)
+        
+        # تحديث الرصيد
+        update_response = requests.put(db_url(f"users/{account}/balance"), json=new_balance, timeout=10)
+        if update_response.status_code != 200:
+            raise Exception("Failed to update balance")
+        
         return jsonify({"message": f"✅ تم شحن {amount} للحساب {account}. الرصيد الجديد: {new_balance}"})
     except Exception as e:
-        traceback.print_exc()
         return jsonify({"message": f"❌ خطأ: {str(e)}"}), 500
 
 @app.route('/api/delete_user', methods=['POST'])
@@ -121,14 +120,17 @@ def delete_user():
     try:
         data = request.json
         account = data.get('account')
-        db.reference(f'users/{account}').delete()
+        
+        response = requests.delete(db_url(f"users/{account}"), timeout=10)
+        if response.status_code != 200:
+            raise Exception("Failed to delete")
+            
         return jsonify({"message": f"🗑️ تم حذف الحساب {account}"})
     except Exception as e:
-        traceback.print_exc()
         return jsonify({"message": f"❌ خطأ: {str(e)}"}), 500
 
 # ==========================================
-# 2. واجهة لوحة التحكم (Frontend) - نفس الكود السابق
+# 3. واجهة لوحة التحكم (Frontend)
 # ==========================================
 
 LOGIN_TEMPLATE = """
@@ -220,7 +222,7 @@ DASHBOARD_TEMPLATE = """
                 <tbody></tbody>
             </table>
         </div>
-        <div class="log" id="log">> System initialized... connected to Firebase...</div>
+        <div class="log" id="log">> System initialized... connected to Firebase REST API...</div>
         <script>
             function log(m){document.getElementById('log').innerHTML += '<br>> '+m; document.getElementById('log').scrollTop = document.getElementById('log').scrollHeight;}
             
