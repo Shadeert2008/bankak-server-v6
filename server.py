@@ -1,7 +1,6 @@
 import os
 import json
 import traceback
-import sys
 from flask import Flask, request, jsonify, render_template_string, session, redirect, url_for
 import firebase_admin
 from firebase_admin import credentials, auth, db
@@ -9,49 +8,51 @@ from firebase_admin import credentials, auth, db
 app = Flask(__name__)
 app.secret_key = "super_secret_admin_key_1337_shadow"
 
-# ==========================================
-# إعداد Firebase Admin (نسخة صارمة)
-# ==========================================
+# --- دالة تهيئة Firebase (آمنة للعمال) ---
 def init_firebase():
-    print("⏳ بدء تهيئة Firebase...", flush=True)
-    
-    key_path = "serviceAccountKey.json"
-    if not os.path.exists(key_path):
-        key_path = "/etc/secrets/serviceAccountKey.json"
+    if firebase_admin._apps:
+        return True # تم التهيئة مسبقاً في هذا العامل
         
-    if not os.path.exists(key_path):
-        print(f"❌ خطأ: الملف غير موجود في {key_path} أو في المجلد الرئيسي.", flush=True)
+    possible_paths = ["serviceAccountKey.json", "/etc/secrets/serviceAccountKey.json"]
+    key_path = next((p for p in possible_paths if os.path.exists(p)), None)
+    
+    if not key_path:
+        print("❌ خطأ: لم يتم العثور على ملف serviceAccountKey.json", flush=True)
         return False
 
     try:
-        print(f"✅ تم العثور على الملف في: {key_path}", flush=True)
         with open(key_path, 'r', encoding='utf-8') as f:
             creds_dict = json.load(f)
         
         if 'private_key' in creds_dict:
-            # إصلاح أي مشاكل في الأسطر الجديدة
-            creds_dict['private_key'] = creds_dict['private_key'].replace('\\n', '\n')
+            # إصلاح تنسيق المفتاح لضمان قبوله
+            pk = creds_dict['private_key'].replace('\\n', '\n')
+            creds_dict['private_key'] = pk
             
         cred = credentials.Certificate(creds_dict)
         firebase_admin.initialize_app(cred, {
             'databaseURL': 'https://bok-admin-21318-default-rtdb.firebaseio.com'
         })
-        print("✅ تم تهيئة Firebase بنجاح!", flush=True)
+        print("✅ تم تهيئة Firebase بنجاح داخل العامل!", flush=True)
         return True
     except Exception as e:
-        print(f"❌ فشل الاتصال بـ Firebase. السبب: {e}", flush=True)
+        print(f"❌ فشل الاتصال بـ Firebase: {e}", flush=True)
         traceback.print_exc()
         return False
 
-# --- التحقق من التهيئة قبل تشغيل الخادم ---
-if not init_firebase():
-    print("🛑 إيقاف الخادم: لا يمكن العمل بدون Firebase.", flush=True)
-    sys.exit(1) 
+# تهيئة مبدئية عند بدء التشغيل
+init_firebase()
+
+# --- ضمان التهيئة لكل طلب (لكل عامل Gunicorn) ---
+@app.before_request
+def before_request():
+    if not firebase_admin._apps:
+        init_firebase()
 
 # ==========================================
 # 1. واجهات لوحة التحكم (API)
 # ==========================================
-# (باقي الكود كما هو بدون تغيير)
+
 @app.route('/api/users', methods=['GET'])
 def get_users():
     try:
@@ -67,18 +68,19 @@ def get_users():
         user_list.sort(key=lambda x: x['name'])
         return jsonify({"users": user_list})
     except Exception as e:
+        traceback.print_exc()
         return jsonify({"error": str(e)}), 500
 
 @app.route('/api/add_user', methods=['POST'])
 def add_user():
-    data = request.json
-    account = data.get('account')
-    name = data.get('name')
-    pin = data.get('pin')
-    balance = float(data.get('balance', 0))
-    email = f"{account}@bankak.app"
-    
     try:
+        data = request.json
+        account = data.get('account')
+        name = data.get('name')
+        pin = data.get('pin')
+        balance = float(data.get('balance', 0))
+        email = f"{account}@bankak.app"
+        
         user = auth.create_user(email=email, password=pin, display_name=name)
         db.reference(f'users/{account}').set({
             "name": name,
@@ -95,36 +97,40 @@ def add_user():
         })
         return jsonify({"message": f"✅ تم تحديث بيانات الحساب {account} بنجاح"})
     except Exception as e:
+        traceback.print_exc()
         return jsonify({"message": f"❌ خطأ: {str(e)}"}), 500
 
 @app.route('/api/charge', methods=['POST'])
 def charge():
-    data = request.json
-    account = data.get('account')
-    amount = float(data.get('amount', 0))
-    
     try:
+        data = request.json
+        account = data.get('account')
+        amount = float(data.get('amount', 0))
+        
         ref = db.reference(f'users/{account}/balance')
         current = ref.get() or 0
         new_balance = float(current) + amount
         ref.set(new_balance)
         return jsonify({"message": f"✅ تم شحن {amount} للحساب {account}. الرصيد الجديد: {new_balance}"})
     except Exception as e:
+        traceback.print_exc()
         return jsonify({"message": f"❌ خطأ: {str(e)}"}), 500
 
 @app.route('/api/delete_user', methods=['POST'])
 def delete_user():
-    data = request.json
-    account = data.get('account')
     try:
+        data = request.json
+        account = data.get('account')
         db.reference(f'users/{account}').delete()
         return jsonify({"message": f"🗑️ تم حذف الحساب {account}"})
     except Exception as e:
+        traceback.print_exc()
         return jsonify({"message": f"❌ خطأ: {str(e)}"}), 500
 
 # ==========================================
-# 2. واجهة لوحة التحكم (Frontend)
+# 2. واجهة لوحة التحكم (Frontend) - نفس الكود السابق
 # ==========================================
+
 LOGIN_TEMPLATE = """
 <!DOCTYPE html>
 <html dir="rtl">
