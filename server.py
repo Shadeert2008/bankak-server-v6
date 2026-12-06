@@ -1,6 +1,7 @@
 import os
 import json
 import traceback
+import sys
 from flask import Flask, request, jsonify, render_template_string, session, redirect, url_for
 import firebase_admin
 from firebase_admin import credentials, auth, db
@@ -9,65 +10,48 @@ app = Flask(__name__)
 app.secret_key = "super_secret_admin_key_1337_shadow"
 
 # ==========================================
-# إعداد Firebase Admin مع تصحيح تلقائي للمفتاح
+# إعداد Firebase Admin (نسخة صارمة)
 # ==========================================
 def init_firebase():
-    possible_paths = [
-        "serviceAccountKey.json",
-        "/etc/secrets/serviceAccountKey.json",
-        os.path.join(os.getcwd(), "serviceAccountKey.json")
-    ]
+    print("⏳ بدء تهيئة Firebase...", flush=True)
     
-    key_path = None
-    for path in possible_paths:
-        if os.path.exists(path):
-            key_path = path
-            break
-            
-    if not key_path:
-        print("❌ خطأ: لم يتم العثور على ملف serviceAccountKey.json في أي مسار.")
+    key_path = "serviceAccountKey.json"
+    if not os.path.exists(key_path):
+        key_path = "/etc/secrets/serviceAccountKey.json"
+        
+    if not os.path.exists(key_path):
+        print(f"❌ خطأ: الملف غير موجود في {key_path} أو في المجلد الرئيسي.", flush=True)
         return False
 
     try:
-        print(f"⏳ محاولة قراءة الملف من: {key_path}")
+        print(f"✅ تم العثور على الملف في: {key_path}", flush=True)
         with open(key_path, 'r', encoding='utf-8') as f:
             creds_dict = json.load(f)
         
-        # إصلاح جوهري وقوي للمفتاح الخاص (تنظيف وإعادة تنسيق)
         if 'private_key' in creds_dict:
-            pk = creds_dict['private_key']
-            # إزالة أي مسافات أو أسطر جديدة قد تكون تلفت أثناء النسخ
-            pk = pk.replace("\\n", "").replace("\n", "").replace("\r", "").replace(" ", "")
-            # إزالة الهيدر والفوتر إذا كانا موجودين
-            pk = pk.replace("-----BEGIN PRIVATE KEY-----", "").replace("-----END PRIVATE KEY-----", "")
+            # إصلاح أي مشاكل في الأسطر الجديدة
+            creds_dict['private_key'] = creds_dict['private_key'].replace('\\n', '\n')
             
-            # إعادة بناء المفتاح بالتنسيق الصحيح (64 حرف في كل سطر)
-            formatted_key = "-----BEGIN PRIVATE KEY-----\n"
-            for i in range(0, len(pk), 64):
-                formatted_key += pk[i:i+64] + "\n"
-            formatted_key += "-----END PRIVATE KEY-----\n"
-            
-            creds_dict['private_key'] = formatted_key
-            print("✅ تم إعادة تنسيق المفتاح الخاص بنجاح.")
-
         cred = credentials.Certificate(creds_dict)
         firebase_admin.initialize_app(cred, {
             'databaseURL': 'https://bok-admin-21318-default-rtdb.firebaseio.com'
         })
-        print("✅ تم الاتصال بـ Firebase بنجاح.")
+        print("✅ تم تهيئة Firebase بنجاح!", flush=True)
         return True
     except Exception as e:
-        print(f"❌ خطأ في تهيئة Firebase: {e}")
+        print(f"❌ فشل الاتصال بـ Firebase. السبب: {e}", flush=True)
         traceback.print_exc()
         return False
 
-# محاولة التهيئة
-init_firebase()
+# --- التحقق من التهيئة قبل تشغيل الخادم ---
+if not init_firebase():
+    print("🛑 إيقاف الخادم: لا يمكن العمل بدون Firebase.", flush=True)
+    sys.exit(1) 
 
 # ==========================================
 # 1. واجهات لوحة التحكم (API)
 # ==========================================
-
+# (باقي الكود كما هو بدون تغيير)
 @app.route('/api/users', methods=['GET'])
 def get_users():
     try:
@@ -141,7 +125,6 @@ def delete_user():
 # ==========================================
 # 2. واجهة لوحة التحكم (Frontend)
 # ==========================================
-
 LOGIN_TEMPLATE = """
 <!DOCTYPE html>
 <html dir="rtl">
