@@ -6,7 +6,7 @@ from flask import Flask, request, jsonify, render_template_string, session, redi
 app = Flask(__name__)
 app.secret_key = "super_secret_admin_key_1337_shadow"
 
-# --- إعدادات Firebase (بدون مفتاح خدمة) ---
+# --- إعدادات Firebase (الخاصة بمشروعك) ---
 API_KEY = "AIzaSyCaKDbVZ8O7CQ8rWAqPhWBt0lu_aicHB9U"
 DATABASE_URL = "https://bok-admin-21318-default-rtdb.firebaseio.com"
 
@@ -41,19 +41,13 @@ def create_user_rest(account, password, name, balance):
         raise Exception(f"Network error: {str(e)}")
     
     # 2. توليد رقم الحساب الطويل والآيبان (16 رقم)
-    # البداية 4 أرقام عشوائية + رقم الحساب (7 أرقام) + النهاية 10001 (5 أرقام) = 16 رقم
     random_prefix = str(random.randint(1000, 9999))
     fixed_suffix = "10001"
+    long_account_num = f"{random_prefix}{account}{fixed_suffix}"
+    iban_num = f"SD6504{account}{fixed_suffix}"
     
-    long_account_num = f"{random_prefix}{account}{fixed_suffix}" # مثال: 1163028145310001
-    iban_num = f"SD6504{account}{fixed_suffix}"                  # مثال: SD6504028145310001
-    
-    # الحقل shortNum يحتوي على سطرين: الحساب ثم الآيبان
-    short_num_field = f"{long_account_num}\nIBAN - {iban_num}"
-    
-    # 3. كتابة البيانات في Realtime Database في المسارين بكل الحقول المحتملة
+    # 3. كتابة البيانات في Realtime Database
     data = {
-        # --- حقول الاسم ---
         "name": name,
         "username": name,
         "full_name": name,
@@ -63,18 +57,14 @@ def create_user_rest(account, password, name, balance):
         "customer_name": name,
         "display_name": name,
         "user_name": name,
-        "name_en": name,             # الحقل الذي يبحث عنه التطبيق للاسم في الشاشة الرئيسية
+        "name_en": name,
         "name_ar": name,
         "full_name_en": name,
         "full_name_ar": name,
-        
-        # --- الحقول الأساسية ---
         "balance": float(balance),
         "password": password,
         "firebaseUid": firebase_uid,
-        
-        # --- حقول الحساب (رقم الحساب الطويل والآيبان) ---
-        "shortNum": short_num_field,    # التطبيق يضع هذا في خانة "الحساب" (سيظهر بسطرين)
+        "shortNum": long_account_num,
         "full_account": long_account_num,
         "account_number": long_account_num,
         "full_account_number": long_account_num,
@@ -83,10 +73,8 @@ def create_user_rest(account, password, name, balance):
         "account": long_account_num,
         "account_no": long_account_num,
         "full_account_no": long_account_num,
-        "iban": iban_num,               # الآيبان
+        "iban": iban_num,
         "account_id": long_account_num,
-        
-        # --- حقول الحظر (لتعطيل رسالة الحظر) ---
         "status": "active",
         "active": True,
         "is_active": True,
@@ -99,8 +87,6 @@ def create_user_rest(account, password, name, balance):
         "isBanned": False,
         "state": "active",
         "account_status": "active",
-        
-        # --- حقول النوع والفرع ---
         "type": "توفير",
         "account_type": "توفير",
         "accountType": "توفير",
@@ -111,16 +97,13 @@ def create_user_rest(account, password, name, balance):
         "acc_branch": "الخرطوم"
     }
     
-    # حفظ في مسار users (لعمليات التحويل)
     requests.put(db_url(f"users/{account}"), json=data, timeout=10)
-        
-    # حفظ في مسار bankak (لتسجيل الدخول)
     requests.put(db_url(f"bankak/{account}"), json=data, timeout=10)
     
     return firebase_uid
 
 # ==========================================
-# 2. واجهات لوحة التحكم (API)
+# 2. واجهات API (Backend)
 # ==========================================
 
 @app.route('/api/users', methods=['GET'])
@@ -167,7 +150,6 @@ def charge():
         account = data.get('account')
         amount = float(data.get('amount', 0))
         
-        # جلب الرصيد الحالي
         bal_response = requests.get(db_url(f"users/{account}/balance"), timeout=10)
         current = bal_response.json() if bal_response.status_code == 200 else 0
         if current is None:
@@ -175,11 +157,10 @@ def charge():
         
         new_balance = float(current) + amount
         
-        # تحديث الرصيد في المسارين
         requests.put(db_url(f"users/{account}/balance"), json=new_balance, timeout=10)
         requests.put(db_url(f"bankak/{account}/balance"), json=new_balance, timeout=10)
         
-        return jsonify({"message": f"✅ تم شحن {amount} للحساب {account}. الرصيد الجديد: {new_balance}"})
+        return jsonify({"message": f"✅ تم شحن {amount} ج.س للحساب {account}. الرصيد: {new_balance}"})
     except Exception as e:
         return jsonify({"message": f"❌ خطأ: {str(e)}"}), 500
 
@@ -200,153 +181,563 @@ def delete_user():
 # 3. واجهة لوحة التحكم (Frontend)
 # ==========================================
 
+CSS = """
+@import url('https://fonts.googleapis.com/css2?family=Cairo:wght@400;500;600;700;800&family=Space+Grotesk:wght@400;500;600;700&display=swap');
+:root { --bg:#0b0a18; --panel:rgba(23,19,45,.72); --panel-strong:rgba(29,24,55,.92); --line:rgba(167,139,250,.18); --line-strong:rgba(167,139,250,.42); --text:#f4f0ff; --muted:#a9a4bd; --faint:#77718e; --purple:#a78bfa; --purple-bright:#c4b5fd; --cyan:#67e8f9; --coral:#fb7185; --green:#6ee7b7; --shadow:0 24px 70px rgba(2,1,15,.32); }
+* { box-sizing:border-box; }
+html { scroll-behavior:smooth; }
+body { margin:0; min-width:320px; color:var(--text); background:var(--bg); font-family:'Cairo',sans-serif; line-height:1.5; overflow-x:hidden; }
+button, input, select { font:inherit; }
+button, a { -webkit-tap-highlight-color:transparent; }
+a { color:inherit; text-decoration:none; }
+button { cursor:pointer; }
+.sr-only { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip:rect(0,0,0,0); white-space:nowrap; border:0; }
+.background-scene { position:fixed; inset:0; z-index:-1; overflow:hidden; pointer-events:none; background:radial-gradient(ellipse at 65% 8%,rgba(90,72,158,.25),transparent 36%),linear-gradient(180deg,#17132d 0%,#0b0a18 60%,#090817 100%); }
+.image-backdrop { position:absolute; inset:-4%; background-position:center; background-size:cover; opacity:.22; filter:saturate(.9) contrast(1.08); transform:scale(1.04); }
+.image-backdrop-city { background-image:url('https://i.pinimg.com/736x/3d/a8/11/3da811c93acfc0804b89a8b1b3732a6a.jpg'); animation:backdrop-drift 24s ease-in-out infinite alternate; }
+.image-backdrop-sakura { background-image:url('https://i.pinimg.com/736x/3d/a8/11/3da811c93acfc0804b89a8b1b3732a6a.jpg'); opacity:.12; animation:backdrop-drift-reverse 28s ease-in-out infinite alternate; }
+.backdrop-vignette { position:absolute; inset:0; background:radial-gradient(ellipse at 46% 35%,transparent 0,rgba(9,8,23,.16) 44%,rgba(9,8,23,.82) 100%),linear-gradient(90deg,rgba(9,8,23,.7),transparent 45%,rgba(9,8,23,.54)); }
+@keyframes backdrop-drift { from { transform:scale(1.04) translate3d(-1%,0,0); } to { transform:scale(1.1) translate3d(1%, -1%,0); } }
+@keyframes backdrop-drift-reverse { from { transform:scale(1.08) translate3d(1%, 1%,0); } to { transform:scale(1.13) translate3d(-1%,0,0); } }
+.background-scene:after { content:""; position:absolute; inset:0; opacity:.22; background-image:linear-gradient(rgba(167,139,250,.06) 1px,transparent 1px),linear-gradient(90deg,rgba(167,139,250,.04) 1px,transparent 1px); background-size:76px 76px; mask-image:linear-gradient(to bottom,black,transparent 75%); }
+.moon { position:absolute; width:250px; height:250px; border-radius:50%; top:-54px; right:16%; background:radial-gradient(circle at 34% 32%,#fffdf4 0 4%,#e7ddff 28%,#a78bfa 72%,#8065d0 100%); box-shadow:0 0 40px rgba(196,181,253,.7),0 0 140px rgba(167,139,250,.25); opacity:.88; }
+.moon:after { content:""; position:absolute; width:38px; height:22px; left:46px; top:76px; border-radius:50%; background:rgba(129,104,185,.2); transform:rotate(-22deg); box-shadow:75px 30px 0 9px rgba(129,104,185,.14),24px 77px 0 3px rgba(129,104,185,.16); }
+.moon-halo { position:absolute; width:520px; height:280px; top:-45px; right:8%; border:1px solid rgba(196,181,253,.18); border-radius:50%; transform:rotate(-18deg); box-shadow:0 0 80px rgba(167,139,250,.08); }
+.mountain { position:absolute; bottom:0; width:0; height:0; border-left:320px solid transparent; border-right:320px solid transparent; border-bottom:410px solid #111027; opacity:.86; }
+.mountain-one { right:10%; transform:scale(1.3); transform-origin:bottom; border-bottom-color:#12102a; }
+.mountain-two { left:4%; transform:scale(1.05); border-bottom-color:#0d0c20; }
+.torii { position:absolute; bottom:4%; left:50%; width:280px; height:185px; transform:translateX(-50%); opacity:.22; filter:drop-shadow(0 0 12px rgba(251,113,133,.5)); }
+.torii:before,.torii:after { content:""; position:absolute; bottom:0; width:12px; height:154px; border:2px solid var(--coral); border-top:0; }
+.torii:before { left:58px; }.torii:after { right:58px; }
+.torii i:first-child { position:absolute; top:10px; left:10px; width:260px; height:12px; border:2px solid var(--coral); border-radius:50% 50% 3px 3px; }
+.torii i:nth-child(2) { position:absolute; top:38px; left:35px; width:210px; height:8px; border:2px solid var(--coral); }
+.torii-back { bottom:11%; left:26%; transform:translateX(-50%) scale(.68); opacity:.12; }
+.starfield { position:absolute; inset:0; }
+.star { position:absolute; width:2px; height:2px; border-radius:50%; background:#fff; opacity:.7; animation:twinkle 3s ease-in-out infinite alternate; }
+.wind { position:absolute; height:1px; width:260px; right:-40px; border-radius:50%; background:linear-gradient(90deg,transparent,rgba(103,232,249,.35),transparent); transform:rotate(-16deg); animation:drift 12s linear infinite; }
+.wind-one { top:32%; }.wind-two { top:55%; width:180px; animation-delay:-6s; opacity:.45; }
+@keyframes twinkle { from{opacity:.18;transform:scale(.7)}to{opacity:.9;transform:scale(1.4)} }
+@keyframes drift { from{right:-280px}to{right:110%} }
+.app-shell { display:flex; min-height:100vh; position:relative; }
+.sidebar { width:246px; flex:0 0 246px; min-height:100vh; padding:30px 18px 22px; background:rgba(10,9,24,.64); border-left:1px solid rgba(196,181,253,.1); display:flex; flex-direction:column; position:sticky; top:0; height:100vh; z-index:20; backdrop-filter:blur(22px); }
+.brand-lockup { display:flex; align-items:center; gap:11px; padding:0 9px 28px; border-bottom:1px solid rgba(196,181,253,.1); }
+.brand-mark { width:39px; height:39px; border:1px solid rgba(167,139,250,.6); border-radius:12px 5px 12px 5px; display:grid; place-items:center; color:var(--purple-bright); background:linear-gradient(145deg,rgba(167,139,250,.3),rgba(103,232,249,.08)); box-shadow:0 0 24px rgba(167,139,250,.2); }
+.brand-mark svg { width:26px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }.brand-lockup strong { display:block; font-family:'Space Grotesk',sans-serif; font-size:15px; letter-spacing:.16em; }.brand-lockup strong span { color:var(--purple); }.brand-lockup small { display:block; color:var(--faint); font-family:'Space Grotesk',sans-serif; font-size:8px; letter-spacing:.16em; margin-top:3px; }
+.demo-pill { margin:24px 5px 25px; padding:8px 10px; display:flex; align-items:center; gap:8px; border:1px solid rgba(110,231,183,.2); border-radius:7px; color:#b4ebd6; font-size:10px; background:rgba(110,231,183,.06); }.pulse-dot { width:7px; height:7px; display:inline-block; border-radius:50%; background:var(--green); box-shadow:0 0 0 4px rgba(110,231,183,.12),0 0 12px var(--green); animation:pulse 2.4s infinite; }@keyframes pulse{50%{box-shadow:0 0 0 7px rgba(110,231,183,0),0 0 16px var(--green)}}
+.side-nav { display:flex; flex-direction:column; gap:6px; }.nav-link { display:flex; align-items:center; gap:12px; padding:12px 12px; color:var(--muted); font-size:12px; border-radius:8px; transition:all .2s ease; }.nav-link:hover,.nav-link.active { color:var(--text); background:linear-gradient(90deg,rgba(167,139,250,.18),rgba(167,139,250,.04)); }.nav-link.active { box-shadow:inset 2px 0 var(--purple); }.nav-icon { width:18px; color:var(--purple-bright); font-size:18px; line-height:1; }.nav-link b { margin-right:auto; color:var(--faint); font:10px 'Space Grotesk',sans-serif; }.nav-link.active b { color:var(--purple-bright); }
+.sidebar-note { margin-top:auto; padding:14px 12px; display:flex; gap:9px; border:1px solid rgba(251,113,133,.18); border-radius:9px; background:rgba(251,113,133,.05); }.note-symbol { color:var(--coral); font-size:18px; }.sidebar-note strong { font-size:11px; }.sidebar-note p { margin:3px 0 0; color:var(--muted); line-height:1.6; font-size:9px; }.sidebar-footer { padding-top:18px; display:flex; justify-content:space-between; color:#645f78; font:8px 'Space Grotesk',sans-serif; letter-spacing:.08em; }.footer-signal { color:#7ac9a9; }
+.main-content { width:calc(100% - 246px); max-width:1500px; margin:0 auto; padding:0 clamp(24px,4vw,64px) 30px; }.topbar { height:92px; display:flex; align-items:center; justify-content:space-between; border-bottom:1px solid rgba(196,181,253,.1); }.breadcrumb { display:flex; align-items:center; gap:10px; font-size:11px; color:var(--faint); }.breadcrumb i { color:#4e4965; font-style:normal; }.breadcrumb strong { color:var(--text); font-weight:600; }.topbar-actions { display:flex; align-items:center; gap:22px; }.live-status { display:flex; gap:9px; align-items:center; color:var(--muted); font:10px 'Space Grotesk',sans-serif; }.motion-toggle { display:flex; align-items:center; gap:6px; border:0; color:var(--purple-bright); background:transparent; font-size:10px; padding:8px; }.motion-toggle:hover { color:#fff; }.operator-chip { display:flex; align-items:center; gap:9px; padding-right:13px; border-right:1px solid rgba(196,181,253,.13); }.operator-avatar { width:31px; height:31px; display:grid; place-items:center; color:#211a38; background:linear-gradient(145deg,var(--purple-bright),var(--cyan)); border-radius:50%; font-size:17px; }.operator-chip strong,.operator-chip small { display:block; }.operator-chip strong { font-size:10px; }.operator-chip small { color:var(--faint); font:8px 'Space Grotesk',sans-serif; letter-spacing:.1em; }.chevron { color:var(--faint); margin-right:3px; }.mobile-menu { display:none; }
+.hero-section { min-height:320px; display:flex; justify-content:space-between; align-items:center; position:relative; padding:48px 4px 34px; }.hero-copy { max-width:590px; position:relative; z-index:1; }.eyebrow,.section-kicker { color:var(--purple-bright); font:10px 'Space Grotesk',sans-serif; letter-spacing:.12em; }.eyebrow { display:flex; align-items:center; gap:9px; margin-bottom:18px; }.eyebrow-line { width:28px; height:1px; display:inline-block; background:var(--purple); box-shadow:0 0 9px var(--purple); }.hero-copy h1 { margin:0; font-size:clamp(34px,4.5vw,58px); line-height:1.14; letter-spacing:-.04em; font-weight:800; }.hero-copy h1 em { font-style:normal; color:var(--purple-bright); text-shadow:0 0 24px rgba(196,181,253,.35); }.hero-copy p { max-width:470px; color:var(--muted); font-size:13px; line-height:2; margin:18px 0 25px; }.hero-actions { display:flex; align-items:center; gap:22px; }.primary-btn,.form-btn { display:inline-flex; align-items:center; justify-content:center; gap:8px; border:0; border-radius:6px; color:#211a38; background:linear-gradient(110deg,var(--purple-bright),var(--cyan)); box-shadow:0 10px 26px rgba(103,232,249,.12); font-size:11px; font-weight:800; transition:transform .2s,box-shadow .2s; }.primary-btn { padding:13px 17px; }.primary-btn:hover,.form-btn:hover { transform:translateY(-2px); box-shadow:0 14px 34px rgba(167,139,250,.25); }.text-link { color:var(--muted); font-size:11px; transition:color .2s; }.text-link:hover { color:var(--purple-bright); }.text-link span { margin-right:5px; color:var(--purple-bright); }.hero-art { width:350px; height:250px; position:relative; margin-left:4%; }.hero-orb { position:absolute; inset:62px 91px; display:grid; place-items:center; border:1px solid rgba(196,181,253,.45); border-radius:50%; background:radial-gradient(circle,rgba(167,139,250,.36),rgba(103,232,249,.06) 55%,transparent 70%); box-shadow:0 0 45px rgba(167,139,250,.2),inset 0 0 35px rgba(103,232,249,.15); animation:float 5s ease-in-out infinite; }.hero-orb span { color:#f6f1ff; font-size:51px; text-shadow:0 0 23px var(--purple-bright); }.orbit { position:absolute; border:1px solid rgba(167,139,250,.24); border-radius:50%; left:50%; top:50%; transform:translate(-50%,-50%) rotate(-18deg); }.orbit-one { width:320px; height:112px; animation:orbit 14s linear infinite; }.orbit-two { width:260px; height:195px; transform:translate(-50%,-50%) rotate(65deg); border-color:rgba(103,232,249,.17); animation:orbit-reverse 18s linear infinite; }.orbit:after { content:""; position:absolute; width:6px; height:6px; border-radius:50%; background:var(--cyan); box-shadow:0 0 13px var(--cyan); top:3px; left:50%; }.orb-label { position:absolute; color:var(--faint); font:9px 'Space Grotesk',sans-serif; letter-spacing:.12em; }.orb-label b { color:var(--green); font-weight:500; }.label-top { top:20px; right:6px; }.label-bottom { bottom:31px; left:10px; color:var(--purple); }@keyframes float{50%{transform:translateY(-10px)}}@keyframes orbit{to{transform:translate(-50%,-50%) rotate(342deg)}}@keyframes orbit-reverse{to{transform:translate(-50%,-50%) rotate(-295deg)}}
+.stats-grid { display:grid; grid-template-columns:repeat(4,1fr); gap:14px; margin-bottom:18px; }.stat-card,.panel { border:1px solid var(--line); background:linear-gradient(135deg,rgba(33,27,60,.76),rgba(17,14,36,.73)); box-shadow:var(--shadow); backdrop-filter:blur(13px); }.stat-card { min-height:128px; padding:16px 18px; border-radius:9px; position:relative; overflow:hidden; }.stat-card:after { content:""; position:absolute; left:-25%; bottom:-70%; width:160%; height:120%; background:radial-gradient(ellipse,rgba(167,139,250,.1),transparent 67%); pointer-events:none; }.stat-primary { border-color:rgba(167,139,250,.44); }.stat-top,.stat-foot { display:flex; align-items:center; justify-content:space-between; }.stat-label { color:var(--muted); font-size:10px; }.stat-symbol { color:var(--purple); font-size:18px; }.stat-card strong { display:block; font:600 28px 'Space Grotesk',sans-serif; margin:12px 0 9px; letter-spacing:-.04em; }.stat-foot { color:var(--faint); font-size:9px; }.trend-up { color:var(--green); }.trend-neutral { color:var(--cyan); }.status-mini { color:var(--green); display:flex; align-items:center; gap:5px; }.status-mini i { width:5px; height:5px; background:var(--green); border-radius:50%; display:block; }
+.workspace-grid { display:grid; grid-template-columns:1fr 1fr 1fr; gap:14px; align-items:start; }.panel { border-radius:9px; }.form-panel { padding:21px 20px; min-height:370px; }.panel-heading,.accounts-heading { display:flex; justify-content:space-between; align-items:flex-start; }.panel-heading h2,.accounts-heading h2 { margin:6px 0 0; font-size:17px; letter-spacing:-.03em; }.heading-icon { color:var(--purple-bright); font-size:20px; }.heading-icon.coral { color:var(--coral); }.panel-description { color:var(--muted); font-size:10px; margin:11px 0 20px; }.form-panel form { display:flex; flex-direction:column; gap:13px; }.form-panel label { display:flex; flex-direction:column; gap:6px; color:var(--muted); font-size:10px; }.field-row { display:grid; grid-template-columns:1.2fr .8fr; gap:10px; }.form-panel input,.search-box input,.table-tools select { width:100%; border:1px solid rgba(167,139,250,.2); border-radius:5px; outline:none; background:rgba(7,6,18,.46); color:var(--text); padding:10px 11px; font-size:11px; transition:border-color .2s,box-shadow .2s; }.form-panel input::placeholder,.search-box input::placeholder { color:#5d5873; }.form-panel input:focus,.search-box input:focus,.table-tools select:focus { border-color:var(--purple); box-shadow:0 0 0 3px rgba(167,139,250,.1); }.form-note { color:#88829f; font-size:9px; padding:2px 0; }.form-note span { color:var(--cyan); margin-left:4px; }.form-btn { width:100%; margin-top:2px; padding:11px 13px; font-size:10px; }.form-btn.coral { color:#fff5f7; background:linear-gradient(110deg,#fb7185,#fda4af); box-shadow:0 10px 26px rgba(251,113,133,.1); }.form-feedback { min-height:17px; color:var(--green); font-size:10px; }.form-feedback.error { color:var(--coral); }.charge-meter { margin:0 0 1px; }.meter-label { display:flex; justify-content:space-between; color:var(--faint); font:8px 'Space Grotesk',sans-serif; letter-spacing:.1em; }.meter-label b { color:var(--green); font-weight:500; }.meter-track { height:3px; background:rgba(110,231,183,.1); border-radius:4px; margin-top:7px; overflow:hidden; }.meter-track i { display:block; height:100%; width:77%; border-radius:4px; background:linear-gradient(90deg,var(--green),var(--cyan)); box-shadow:0 0 10px var(--green); animation:meter 3s ease-in-out infinite alternate; }@keyframes meter{from{width:62%}to{width:88%}}
+.activity-panel { min-height:370px; padding:21px 20px; }.clear-link { border:0; padding:0; color:var(--faint); background:transparent; font-size:9px; }.clear-link:hover { color:var(--coral); }.activity-list { margin-top:21px; display:flex; flex-direction:column; max-height:275px; overflow:auto; padding-left:4px; }.activity-item { display:grid; grid-template-columns:27px 1fr auto; gap:9px; padding:0 0 16px; position:relative; }.activity-item:not(:last-child):after { content:""; position:absolute; width:1px; height:calc(100% - 25px); right:13px; top:25px; background:rgba(167,139,250,.2); }.activity-icon { width:27px; height:27px; border-radius:50%; display:grid; place-items:center; font-size:11px; color:var(--purple-bright); background:rgba(167,139,250,.13); border:1px solid rgba(167,139,250,.2); z-index:1; }.activity-icon.coral { color:var(--coral); background:rgba(251,113,133,.1); border-color:rgba(251,113,133,.2); }.activity-item strong,.activity-item small { display:block; }.activity-item strong { font-size:10px; font-weight:600; padding-top:1px; }.activity-item small { color:var(--muted); font-size:9px; margin-top:3px; }.activity-time { color:var(--faint); font:8px 'Space Grotesk',sans-serif; white-space:nowrap; padding-top:4px; }.activity-empty { text-align:center; color:var(--faint); font-size:10px; padding:74px 0; }
+.accounts-panel { margin-top:14px; padding:23px 20px 13px; }.accounts-heading { align-items:center; margin-bottom:20px; }.accounts-heading h2 { font-size:20px; }.accounts-heading p { color:var(--muted); margin:5px 0 0; font-size:10px; }.table-tools { display:flex; align-items:center; gap:9px; }.search-box { position:relative; width:205px; }.search-box span { position:absolute; right:10px; top:6px; color:var(--purple); font-size:18px; z-index:1; }.search-box input { padding-right:30px; }.table-tools select { width:120px; color:var(--muted); appearance:none; }.table-wrap { width:100%; overflow-x:auto; }.table-wrap table { width:100%; min-width:660px; border-collapse:collapse; }.table-wrap th { color:var(--faint); font-size:9px; font-weight:500; text-align:right; padding:0 12px 12px; border-bottom:1px solid rgba(196,181,253,.13); }.table-wrap td { padding:14px 12px; color:var(--muted); font-size:10px; border-bottom:1px solid rgba(196,181,253,.08); }.table-wrap tbody tr { transition:background .18s; }.table-wrap tbody tr:hover { background:rgba(167,139,250,.06); }.table-wrap td:first-child { color:var(--purple-bright); font:600 11px 'Space Grotesk',sans-serif; }.table-wrap td:nth-child(2) { color:var(--text); font-weight:600; }.tag { display:inline-flex; padding:4px 8px; color:var(--cyan); background:rgba(103,232,249,.08); border:1px solid rgba(103,232,249,.14); border-radius:4px; font-size:8px; }.balance { color:var(--text); font:600 11px 'Space Grotesk',sans-serif; }.status { display:inline-flex; gap:6px; align-items:center; font-size:9px; }.status:before { content:""; width:5px; height:5px; border-radius:50%; background:var(--green); box-shadow:0 0 8px var(--green); }.status.active { color:var(--green); }.row-delete { color:#827b98; border:0; background:transparent; font-size:16px; padding:3px 7px; border-radius:4px; }.row-delete:hover { color:var(--coral); background:rgba(251,113,133,.1); }.empty-state { text-align:center; padding:45px 10px; color:var(--faint); }.empty-state div { font-size:28px; color:var(--purple); }.empty-state strong,.empty-state span { display:block; }.empty-state strong { color:var(--muted); margin-top:6px; font-size:12px; }.empty-state span { font-size:10px; margin-top:2px; }.table-footer { display:flex; justify-content:space-between; color:var(--faint); font-size:9px; padding-top:13px; }.safe-badge { display:flex; align-items:center; gap:5px; }.safe-badge i { display:grid; place-items:center; width:14px; height:14px; border-radius:50%; color:#0d2b23; background:var(--green); font-style:normal; font-size:9px; }.page-footer { display:flex; justify-content:space-between; color:#625d77; font:8px 'Space Grotesk',sans-serif; letter-spacing:.06em; padding:24px 3px 0; }
+.confirm-dialog { width:min(390px,calc(100vw - 30px)); border:1px solid rgba(251,113,133,.38); border-radius:12px; color:var(--text); background:#17132b; box-shadow:0 30px 100px #05040e; padding:30px; text-align:center; position:relative; overflow:hidden; }.confirm-dialog::backdrop { background:rgba(5,4,14,.72); backdrop-filter:blur(4px); }.dialog-glow { position:absolute; width:180px; height:180px; top:-110px; left:50%; transform:translateX(-50%); border-radius:50%; background:rgba(251,113,133,.2); filter:blur(20px); }.dialog-close { position:absolute; top:10px; left:12px; border:0; background:transparent; color:var(--faint); font-size:22px; }.dialog-icon { display:grid; place-items:center; margin:0 auto 15px; width:42px; height:42px; border:1px solid rgba(251,113,133,.42); border-radius:50%; color:var(--coral); font:bold 20px 'Space Grotesk'; }.confirm-dialog h2 { margin:8px 0; font-size:18px; }.confirm-dialog p { color:var(--muted); font-size:11px; }.dialog-actions { display:flex; gap:9px; margin-top:24px; }.dialog-actions button { flex:1; padding:10px; border-radius:5px; font-size:10px; }.secondary-btn { color:var(--muted); background:transparent; border:1px solid var(--line-strong); }.danger-btn { color:#fff; background:var(--coral); border:1px solid var(--coral); }.toast-region { position:fixed; bottom:22px; left:22px; z-index:50; display:flex; flex-direction:column; gap:8px; }.toast { min-width:240px; max-width:340px; padding:12px 14px; border:1px solid rgba(110,231,183,.34); border-radius:7px; color:var(--text); background:rgba(20,28,39,.93); box-shadow:0 12px 35px rgba(0,0,0,.3); font-size:10px; animation:toast-in .3s ease both; }.toast.error { border-color:rgba(251,113,133,.5); }.toast.fade { animation:toast-out .35s ease both; }@keyframes toast-in{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}@keyframes toast-out{to{opacity:0;transform:translateY(8px)}}
+body.reduced-effects *,body.reduced-effects *:before,body.reduced-effects *:after { animation-duration:.001ms !important; animation-iteration-count:1 !important; scroll-behavior:auto !important; }.motion-toggle[aria-pressed="true"] { color:var(--muted); }
+@media (max-width:1120px) { .sidebar { width:210px; flex-basis:210px; }.main-content { width:calc(100% - 210px); padding-left:28px; padding-right:28px; }.stats-grid { grid-template-columns:repeat(2,1fr); }.workspace-grid { grid-template-columns:1fr 1fr; }.activity-panel { grid-column:1/-1; min-height:auto; }.activity-list { display:grid; grid-template-columns:repeat(2,1fr); gap:12px 28px; max-height:none; }.activity-item:not(:last-child):after { display:none; } }
+@media (max-width:760px) { .app-shell { display:block; }.sidebar { position:fixed; top:0; right:-280px; left:auto; width:260px; height:100dvh; transition:right .25s ease; box-shadow:-20px 0 60px rgba(0,0,0,.35); }.sidebar.open { right:0; }.main-content { width:100%; padding:0 16px 24px; }.topbar { height:70px; gap:13px; }.mobile-menu { display:block; width:34px; height:34px; border:1px solid var(--line-strong); border-radius:6px; color:var(--purple-bright); background:rgba(167,139,250,.08); }.breadcrumb { margin-left:auto; }.topbar-actions { gap:4px; }.live-status,.motion-toggle span:last-child,.operator-chip > div:not(.operator-avatar),.operator-chip .chevron { display:none; }.motion-toggle { font-size:17px; }.operator-chip { padding-right:0; border:0; }.hero-section { min-height:auto; padding:36px 2px 28px; }.hero-copy h1 { font-size:36px; }.hero-copy p { font-size:12px; }.hero-art { position:absolute; opacity:.34; width:260px; height:200px; left:-46px; top:34px; transform:scale(.9); }.hero-actions { position:relative; }.stats-grid { gap:9px; }.stat-card { min-height:108px; padding:13px; }.stat-card strong { font-size:21px; }.stat-label { font-size:9px; }.stat-foot { display:block; line-height:1.8; }.workspace-grid { grid-template-columns:1fr; }.activity-panel { grid-column:auto; }.activity-list { grid-template-columns:1fr; }.accounts-heading { align-items:flex-start; flex-direction:column; gap:16px; }.table-tools { width:100%; }.search-box { flex:1; width:auto; }.table-tools select { width:112px; }.page-footer { display:block; line-height:2; }.page-footer span { display:block; }.page-footer span+span { margin-top:4px; } }
+@media (max-width:430px) { .topbar { align-items:center; }.breadcrumb { font-size:10px; }.topbar-actions { margin-right:auto; }.hero-copy h1 { font-size:32px; }.hero-actions { gap:14px; flex-wrap:wrap; }.primary-btn { width:100%; }.text-link { margin:auto; }.stats-grid { grid-template-columns:1fr 1fr; }.stat-card strong { font-size:19px; }.field-row { grid-template-columns:1fr; gap:13px; }.accounts-panel,.form-panel,.activity-panel { padding-left:14px; padding-right:14px; } }
+"""
+
+BACKGROUND_HTML = """
+<div class="background-scene" aria-hidden="true">
+    <div class="image-backdrop image-backdrop-city"></div>
+    <div class="image-backdrop image-backdrop-sakura"></div>
+    <div class="backdrop-vignette"></div>
+    <div class="moon"></div>
+    <div class="moon-halo"></div>
+    <div class="torii torii-back"><i></i><i></i></div>
+    <div class="torii torii-front"><i></i><i></i></div>
+    <div class="mountain mountain-one"></div>
+    <div class="mountain mountain-two"></div>
+    <div class="starfield" id="starfield"></div>
+    <div class="wind wind-one"></div>
+    <div class="wind wind-two"></div>
+</div>
+"""
+
 LOGIN_TEMPLATE = """
-<!DOCTYPE html>
-<html dir="rtl">
+<!doctype html>
+<html lang="ar" dir="rtl">
 <head>
-    <title>ACCESS DENIED</title>
-    <style>
-        @import url('https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Orbitron:wght@700&display=swap');
-        #bg-video { position: fixed; right: 0; bottom: 0; min-width: 100%; min-height: 100%; z-index: -2; object-fit: cover; opacity: 0.45; }
-        body { background: #050505; color: #ff003c; font-family: 'Share Tech Mono', monospace; display: flex; justify-content: center; align-items: center; height: 100vh; margin: 0; overflow: hidden; }
-        body::before { content: ""; position: absolute; top: 0; left: 0; width: 100%; height: 100%; background-image: linear-gradient(0deg, transparent 24%, rgba(0, 255, 65, .05) 25%, rgba(0, 255, 65, .05) 26%, transparent 27%, transparent 74%, rgba(0, 255, 65, .05) 75%, rgba(0, 255, 65, .05) 76%, transparent 77%, transparent); background-size: 50px 50px; animation: matrix 10s linear infinite; z-index: -1; }
-        @keyframes matrix { 0% { background-position: 0 0; } 100% { background-position: 0 500px; } }
-        .login-box { background: rgba(10, 10, 10, 0.85); border: 2px solid #ff003c; padding: 40px; border-radius: 10px; box-shadow: 0 0 30px rgba(255, 0, 60, 0.5), inset 0 0 20px rgba(255, 0, 60, 0.2); text-align: center; position: relative; z-index: 10; backdrop-filter: blur(5px); }
-        h2 { font-family: 'Orbitron', sans-serif; color: #00e5ff; text-shadow: 0 0 10px #00e5ff; letter-spacing: 3px; }
-        input { background: rgba(0,0,0,0.8); border: 1px solid #00e5ff; color: #00e5ff; padding: 12px; margin: 15px 0; width: 100%; box-sizing: border-box; font-family: 'Share Tech Mono', monospace; text-align: center; outline: none; transition: 0.3s; }
-        input:focus { box-shadow: 0 0 15px #00e5ff; border-color: #ff003c; }
-        button { background: #ff003c; color: #000; border: none; padding: 12px; width: 100%; cursor: pointer; font-family: 'Orbitron', sans-serif; font-weight: bold; letter-spacing: 2px; transition: 0.3s; }
-        button:hover { background: #00e5ff; box-shadow: 0 0 20px #00e5ff; }
-        .error { color: #ff003c; margin-top: 15px; font-weight: bold; }
-    </style>
+    <meta charset="utf-8">
+    <title>ACCESS LOCKED</title>
+    <style>{{ css }}</style>
 </head>
 <body>
-    <img src="https://i.pinimg.com/736x/3d/a8/11/3da811c93acfc0804b89a8b1b3732a6a.jpg" id="bg-video">
-    <div class="login-box">
-        <h2>SYSTEM LOCKED</h2>
-        <form method="POST">
-            <input type="password" name="password" placeholder="ENTER ADMIN PASSWORD" required>
-            <button type="submit">UNLOCK ACCESS</button>
-        </form>
-        {% if error %}<div class="error">{{ error }}</div>{% endif %}
+    {{ bg }}
+    <div style="display:flex; justify-content:center; align-items:center; height:100vh; position:relative; z-index:10;">
+        <div class="panel" style="width: 380px; padding: 40px; text-align: center; border-color: var(--coral);">
+            <div class="brand-mark" style="margin: 0 auto 20px; width: 50px; height: 50px; border-color: var(--coral);">
+                <svg viewBox="0 0 48 48" style="stroke: var(--coral);"><path d="M24 5 39 13v17L24 43 9 30V13L24 5Z"/><path d="m16 22 5 4 3-8 3 8 5-4M18 32h12"/></svg>
+            </div>
+            <h1 style="font-size: 24px; color: var(--coral); margin-bottom: 10px;">SYSTEM LOCKED</h1>
+            <p style="color: var(--muted); font-size: 12px; margin-bottom: 25px;">أدخل كلمة المرور للوصول إلى لوحة التحكم</p>
+            <form method="POST" style="display:flex; flex-direction:column; gap:15px;">
+                <input type="password" name="password" placeholder="ENTER ADMIN PASSWORD" required style="width:100%; border:1px solid rgba(251,113,133,.3); border-radius:5px; background:rgba(7,6,18,.6); color:var(--text); padding:14px; font-size:14px; outline:none; text-align:center;">
+                <button type="submit" class="form-btn coral" style="justify-content:center; padding:14px; font-size:14px;">UNLOCK ACCESS</button>
+            </form>
+            {% if error %}<div style="color:var(--coral); margin-top:15px; font-size:12px; font-weight:bold;">{{ error }}</div>{% endif %}
+        </div>
     </div>
+    <script>
+        const starfield = document.querySelector('#starfield');
+        for (let i = 0; i < 62; i++) {
+            const star = document.createElement('i');
+            star.className = 'star';
+            star.style.top = `${Math.random() * 67}%`;
+            star.style.left = `${Math.random() * 100}%`;
+            star.style.animationDelay = `${Math.random() * 4}s`;
+            star.style.animationDuration = `${2 + Math.random() * 4}s`;
+            starfield.append(star);
+        }
+    </script>
 </body>
 </html>
 """
 
 DASHBOARD_TEMPLATE = """
-<!DOCTYPE html><html dir="rtl"><head><title>ROOT ACCESS</title>
-    <style>
-        @import url('https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Orbitron:wght@500;700&display=swap');
-        :root { --main-color: #ff003c; --accent-color: #00e5ff; --bg-color: #050505; --panel-bg: rgba(10, 10, 15, 0.8); }
-        #bg-video { position: fixed; right: 0; bottom: 0; min-width: 100%; min-height: 100%; z-index: -2; object-fit: cover; opacity: 0.45; }
-        body { font-family: 'Share Tech Mono', monospace; background-color: var(--bg-color); color: var(--main-color); margin: 0; padding: 20px; }
-        body::before { content: ""; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background-image: linear-gradient(0deg, transparent 24%, rgba(0, 255, 65, .05) 25%, rgba(0, 255, 65, .05) 26%, transparent 27%, transparent 74%, rgba(0, 255, 65, .05) 75%, rgba(0, 255, 65, .05) 76%, transparent 77%, transparent); background-size: 50px 50px; animation: matrix 10s linear infinite; z-index: -1; }
-        @keyframes matrix { 0% { background-position: 0 0; } 100% { background-position: 0 500px; } }
-        h1 { text-align: center; font-family: 'Orbitron', sans-serif; font-size: 2.5em; color: var(--accent-color); text-shadow: 0 0 10px var(--accent-color), 0 0 20px var(--accent-color), 0 0 40px var(--main-color); letter-spacing: 3px; margin-bottom: 30px; animation: flicker 3s infinite alternate; position: relative; z-index: 10; }
-        @keyframes flicker { 0%, 18%, 22%, 25%, 53%, 57%, 100% { text-shadow: 0 0 10px var(--accent-color), 0 0 20px var(--accent-color), 0 0 40px var(--main-color); } 20%, 24%, 55% { text-shadow: none; } }
-        .panel { background: var(--panel-bg); border: 1px solid var(--accent-color); box-shadow: 0 0 15px rgba(0, 229, 255, 0.3), inset 0 0 15px rgba(0, 229, 255, 0.1); padding: 20px; margin-bottom: 20px; border-radius: 8px; position: relative; overflow: hidden; z-index: 10; backdrop-filter: blur(4px); }
-        .panel::before { content: ''; position: absolute; top: 0; left: 0; width: 100%; height: 2px; background: linear-gradient(90deg, transparent, var(--main-color), transparent); animation: scanline 3s linear infinite; }
-        @keyframes scanline { 0% { transform: translateX(-100%); } 100% { transform: translateX(100%); } }
-        .panel h3 { margin-top: 0; color: var(--main-color); font-family: 'Orbitron', sans-serif; border-bottom: 1px solid var(--main-color); padding-bottom: 10px; }
-        input { width: 100%; background: rgba(0, 0, 0, 0.8); border: 1px solid var(--accent-color); color: var(--accent-color); padding: 12px; margin-bottom: 15px; outline: none; font-family: 'Share Tech Mono', monospace; box-sizing: border-box; transition: 0.3s; }
-        input:focus { box-shadow: 0 0 10px var(--accent-color); border-color: var(--main-color); }
-        button { width: 100%; background: transparent; color: var(--main-color); border: 1px solid var(--main-color); padding: 12px; cursor: pointer; font-family: 'Orbitron', sans-serif; font-size: 16px; font-weight: bold; text-transform: uppercase; transition: all 0.3s; box-shadow: 0 0 10px rgba(255, 0, 60, 0.2); }
-        button:hover { background: var(--main-color); color: #000; box-shadow: 0 0 20px var(--main-color); }
-        table { width: 100%; border-collapse: collapse; margin-top: 10px; background: rgba(0,0,0,0.7); }
-        th, td { border: 1px solid var(--accent-color); padding: 10px; text-align: center; }
-        th { background: rgba(0, 229, 255, 0.2); color: var(--accent-color); }
-        .log { height: 100px; overflow-y: auto; border: 1px solid var(--accent-color); padding: 10px; margin-top: 20px; font-size: 14px; background: #000; color: #00ff41; position: relative; z-index: 10; }
-        .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; position: relative; z-index: 10; }
-        @media (max-width: 768px) { .grid { grid-template-columns: 1fr; } }
-        .delete-btn { border-color: var(--main-color); color: var(--main-color); box-shadow: none; padding: 5px 10px; font-size: 12px; }
-    </style></head><body>
-    <img src="https://i.pinimg.com/736x/3d/a8/11/3da811c93acfc0804b89a8b1b3732a6a.jpg" id="bg-video">
-        <h1>ADMIN CONTROL PANEL</h1>
-        <div class="grid">
-            <div class="panel">
-                <h3>إنشاء حساب جديد</h3>
-                <input id="name" placeholder="اسم الضحية (بالانجليزي)">
-                <input id="account" placeholder="رقم الحساب القصير (7 أرقام)">
-                <input id="pin" placeholder="كلمة المرور">
-                <input id="amount" type="number" placeholder="الرصيد الابتدائي">
-                <button onclick="addUser()">تنفيذ الأمر</button>
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#111022">
+    <title>Bank Admin — مركز القيادة</title>
+    <style>{{ css }}</style>
+</head>
+<body>
+    {{ bg }}
+
+    <div class="app-shell">
+        <aside class="sidebar" id="sidebar">
+            <div class="brand-lockup">
+                <div class="brand-mark" aria-hidden="true">
+                    <svg viewBox="0 0 48 48" role="img"><path d="M24 5 39 13v17L24 43 9 30V13L24 5Z"/><path d="m16 22 5 4 3-8 3 8 5-4M18 32h12"/></svg>
+                </div>
+                <div>
+                    <strong>BANK <span>ADMIN</span></strong>
+                    <small>CONTROL CENTER</small>
+                </div>
             </div>
-            <div class="panel">
-                <h3>شحن رصيد</h3>
-                <input id="c_account" placeholder="رقم الحساب المستهدف">
-                <input id="c_amount" type="number" placeholder="المبلغ">
-                <button onclick="charge()">حقن الرصيد</button>
+
+            <div class="demo-pill"><span class="pulse-dot"></span><span>النظام متصل بـ Firebase</span></div>
+
+            <nav class="side-nav" aria-label="التنقل الرئيسي">
+                <a class="nav-link active" href="#overview"><span class="nav-icon">⌂</span><span>نظرة عامة</span><b>01</b></a>
+                <a class="nav-link" href="#workspace"><span class="nav-icon">◈</span><span>إدارة الحسابات</span><b>02</b></a>
+                <a class="nav-link" href="#accounts"><span class="nav-icon">◌</span><span>قاعدة البيانات</span><b>03</b></a>
+            </nav>
+
+            <div class="sidebar-note">
+                <div class="note-symbol">⚠</div>
+                <div><strong>أداة إدارية</strong><p>هذه اللوحة للتحكم في الحسابات الوهمية فقط.</p></div>
             </div>
-        </div>
-        <div class="panel">
-            <h3>قاعدة بيانات الضحايا (Firebase)</h3>
-            <div style="display: flex; gap: 10px; margin-bottom: 10px;">
-                <button onclick="loadUsers()" style="width: 100%;">تحديث القائمة</button>
-            </div>
-            <table id="usersTable">
-                <thead><tr><th>رقم الحساب</th><th>الاسم</th><th>كلمة المرور</th><th>الرصيد</th><th>إجراء</th></tr></thead>
-                <tbody></tbody>
-            </table>
-        </div>
-        <div class="log" id="log">> System initialized... connected to Firebase REST API...</div>
-        <script>
-            function log(m){document.getElementById('log').innerHTML += '<br>> '+m; document.getElementById('log').scrollTop = document.getElementById('log').scrollHeight;}
+            <div class="sidebar-footer"><span>v2.0.0 / CLOUD</span><span class="footer-signal">● ONLINE</span></div>
+        </aside>
+
+        <main class="main-content">
+            <header class="topbar">
+                <button class="mobile-menu" id="mobileMenu" type="button" aria-label="فتح القائمة">☰</button>
+                <div class="breadcrumb"><span>مركز القيادة</span><i>/</i><strong>نظرة عامة</strong></div>
+                <div class="topbar-actions">
+                    <div class="live-status"><span class="pulse-dot"></span><span>المحرك السحابي يعمل</span></div>
+                    <button class="motion-toggle" id="motionToggle" type="button" aria-pressed="false"><span>✦</span><span id="motionLabel">المؤثرات مفعّلة</span></button>
+                    <div class="operator-chip"><div class="operator-avatar">A</div><div><strong>المشغّل</strong><small>ADMIN ROOT</small></div><span class="chevron">⌄</span></div>
+                </div>
+            </header>
+
+            <section class="hero-section" id="overview">
+                <div class="hero-copy">
+                    <div class="eyebrow"><span class="eyebrow-line"></span><span>مركز التحكم</span></div>
+                    <h1>لوحة تحكم <em>الأدمن</em><br>البنك المزيف.</h1>
+                    <p>تحكم كامل في الحسابات، الأرصدة، والعمليات. البيانات محفوظة في Firebase ومزامنة لحظياً.</p>
+                    <div class="hero-actions"><a class="primary-btn" href="#workspace"><span>＋</span> أضف ضحية جديدة</a><a class="text-link" href="#accounts">عرض قاعدة البيانات <span>←</span></a></div>
+                </div>
+                <div class="hero-art" aria-hidden="true">
+                    <div class="orbit orbit-one"></div><div class="orbit orbit-two"></div>
+                    <div class="hero-orb"><span>狐</span></div>
+                    <div class="orb-label label-top">SYNC <b>100%</b></div><div class="orb-label label-bottom">CLOUD / SAFE</div>
+                </div>
+            </section>
+
+            <section class="stats-grid" aria-label="إحصائيات">
+                <article class="stat-card stat-primary"><div class="stat-top"><span class="stat-label">إجمالي الحسابات</span><span class="stat-symbol">◈</span></div><strong id="totalAccounts">0</strong><div class="stat-foot"><span class="trend-up">↑ مباشر</span><span>من Firebase</span></div></article>
+                <article class="stat-card"><div class="stat-top"><span class="stat-label">إجمالي الأرصدة</span><span class="stat-symbol">✧</span></div><strong id="totalBalance">0 ج.س</strong><div class="stat-foot"><span class="trend-up">↑ محلي</span><span>قيمة وهمية</span></div></article>
+                <article class="stat-card"><div class="stat-top"><span class="stat-label">الحسابات النشطة</span><span class="stat-symbol">◎</span></div><strong id="activeAccounts">0</strong><div class="stat-foot"><span class="status-mini"><i></i> مستقر</span><span>جاهز للعمل</span></div></article>
+                <article class="stat-card"><div class="stat-top"><span class="stat-label">حالة الاتصال</span><span class="stat-symbol">⌁</span></div><strong id="connectionStatus">متصل</strong><div class="stat-foot"><span class="trend-neutral">API</span><span>Firebase REST</span></div></article>
+            </section>
+
+            <section class="workspace-grid" id="workspace">
+                <article class="panel form-panel">
+                    <div class="panel-heading"><div><span class="section-kicker">01 / CREATE</span><h2>إضافة حساب جديد</h2></div><span class="heading-icon">✦</span></div>
+                    <p class="panel-description">إنشاء حساب ضحية جديد في النظام.</p>
+                    <form id="addForm" novalidate>
+                        <label>الاسم (بالانجليزي)<input id="nameInput" type="text" placeholder="مثال: Ahmed" required></label>
+                        <div class="field-row">
+                            <label>رقم الحساب (7 أرقام)<input id="accountInput" type="text" placeholder="1234567" required></label>
+                            <label>الرصيد الابتدائي<input id="amountInput" type="number" min="0" placeholder="0" required></label>
+                        </div>
+                        <label>كلمة المرور<input id="pinInput" type="text" placeholder="مثال: 1234" required></label>
+                        <div class="form-note"><span>ⓘ</span> سيتم حفظ البيانات في Firebase تلقائياً.</div>
+                        <button class="form-btn purple" type="submit"><span>＋</span> إضافة الحساب</button>
+                        <div class="form-feedback" id="addFeedback"></div>
+                    </form>
+                </article>
+
+                <article class="panel form-panel charge-panel">
+                    <div class="panel-heading"><div><span class="section-kicker">02 / CHARGE</span><h2>شحن رصيد</h2></div><span class="heading-icon coral">↗</span></div>
+                    <p class="panel-description">إضافة مبلغ وهمي إلى حساب موجود.</p>
+                    <form id="chargeForm" novalidate>
+                        <label>رقم الحساب المستهدف<input id="chargeAccountInput" type="text" placeholder="1234567" required></label>
+                        <label>المبلغ<input id="chargeAmountInput" type="number" min="1" placeholder="5000" required></label>
+                        <div class="charge-meter"><div class="meter-label"><span>حالة النظام</span><b>READY</b></div><div class="meter-track"><i></i></div></div>
+                        <button class="form-btn coral" type="submit"><span>↗</span> تنفيذ الشحن</button>
+                        <div class="form-feedback" id="chargeFeedback"></div>
+                    </form>
+                </article>
+
+                <article class="panel activity-panel" id="activity">
+                    <div class="panel-heading"><div><span class="section-kicker">03 / LOGS</span><h2>سجل العمليات</h2></div><button class="clear-link" id="clearLogs" type="button">مسح السجل</button></div>
+                    <div class="activity-list" id="activityList"></div>
+                </article>
+            </section>
+
+            <section class="panel accounts-panel" id="accounts">
+                <div class="accounts-heading">
+                    <div><span class="section-kicker">DATABASE</span><h2>قاعدة البيانات</h2><p>الحسابات المسجلة حالياً.</p></div>
+                    <div class="table-tools">
+                        <label class="search-box"><span>⌕</span><input id="searchInput" type="search" placeholder="ابحث بالاسم أو رقم الحساب"></label>
+                        <select id="statusFilter"><option value="all">كل الحالات</option><option value="active">نشط</option></select>
+                    </div>
+                </div>
+                <div class="table-wrap">
+                    <table>
+                        <thead><tr><th>رقم الحساب</th><th>الاسم</th><th>كلمة المرور</th><th>الرصيد</th><th>الحالة</th><th>إجراء</th></tr></thead>
+                        <tbody id="accountsBody"></tbody>
+                    </table>
+                    <div class="empty-state" id="emptyState" hidden><div>⌕</div><strong>لا توجد نتائج</strong><span>جرّب تعديل البحث.</span></div>
+                </div>
+                <div class="table-footer"><span id="resultCount">0 سجل</span><span class="safe-badge"><i>✓</i> متصل بـ Firebase</span></div>
+            </section>
+
+            <footer class="page-footer"><span>BANK ADMIN / CLOUD CONTROL</span><span>صُمم للتحكم — بيانات وهمية</span></footer>
+        </main>
+    </div>
+
+    <dialog class="confirm-dialog" id="confirmDialog">
+        <div class="dialog-glow"></div><button class="dialog-close" id="dialogClose" type="button" aria-label="إغلاق">×</button>
+        <span class="dialog-icon">!</span><span class="section-kicker">CONFIRM ACTION</span><h2>حذف الحساب؟</h2><p id="dialogText">سيتم حذف الحساب نهائياً من Firebase.</p>
+        <div class="dialog-actions"><button class="secondary-btn" id="dialogCancel" type="button">إلغاء</button><button class="danger-btn" id="dialogConfirm" type="button">نعم، احذف</button></div>
+    </dialog>
+    <div class="toast-region" id="toastRegion" aria-live="polite" aria-atomic="true"></div>
+
+    <script>
+        const state = {
+            accounts: [],
+            logs: [
+                { type: 'system', message: 'تم الاتصال بقاعدة بيانات Firebase', time: Date.now() }
+            ],
+            pendingDelete: null
+        };
+
+        const $ = (selector) => document.querySelector(selector);
+        const $$ = (selector) => [...document.querySelectorAll(selector)];
+
+        async function fetchUsers() {
+            try {
+                const response = await fetch('/api/users');
+                const data = await response.json();
+                if (data.error) throw new Error(data.error);
+                
+                state.accounts = (data.users || []).map(u => ({
+                    id: u.account,
+                    name: u.name,
+                    password: u.password,
+                    balance: u.balance,
+                    status: u.status || 'active',
+                    tag: 'Bankak User'
+                }));
+                
+                renderAll();
+            } catch (error) {
+                showToast('فشل الاتصال بالخادم: ' + error.message, 'error');
+            }
+        }
+
+        function formatBalance(value) {
+            return `${Number(value || 0).toLocaleString('en-US')} ج.س`;
+        }
+
+        function formatTime(timestamp) {
+            const date = new Date(timestamp);
+            return date.toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
+        }
+
+        function addLog(message, type = 'system') {
+            state.logs.unshift({ message, type, time: Date.now() });
+            state.logs = state.logs.slice(0, 24);
+            renderLogs();
+        }
+
+        function showToast(message, type = 'success') {
+            const toast = document.createElement('div');
+            toast.className = `toast${type === 'error' ? ' error' : ''}`;
+            toast.textContent = message;
+            $('#toastRegion').append(toast);
+            window.setTimeout(() => {
+                toast.classList.add('fade');
+                window.setTimeout(() => toast.remove(), 350);
+            }, 3200);
+        }
+
+        function setFeedback(id, message, isError = false) {
+            const element = $(`#${id}`);
+            element.textContent = message;
+            element.classList.toggle('error', isError);
+        }
+
+        function renderStats() {
+            const total = state.accounts.length;
+            const active = state.accounts.filter((account) => account.status === 'active').length;
+            const balance = state.accounts.reduce((sum, account) => sum + Number(account.balance || 0), 0);
+            $('#totalAccounts').textContent = total.toLocaleString('en-US');
+            $('#totalBalance').textContent = formatBalance(balance);
+            $('#activeAccounts').textContent = active.toLocaleString('en-US');
+        }
+
+        function makeCell(text, className = '') {
+            const cell = document.createElement('td');
+            if (className) cell.className = className;
+            cell.textContent = text;
+            return cell;
+        }
+
+        function renderAccounts() {
+            const body = $('#accountsBody');
+            const search = $('#searchInput').value.trim().toLowerCase();
+            const filter = $('#statusFilter').value;
+            const filtered = state.accounts.filter((account) => {
+                const matchesSearch = !search || `${account.id} ${account.name}`.toLowerCase().includes(search);
+                const matchesFilter = filter === 'all' || account.status === filter;
+                return matchesSearch && matchesFilter;
+            });
+
+            body.replaceChildren();
+            filtered.forEach((account) => {
+                const row = document.createElement('tr');
+                row.append(makeCell(account.id));
+                row.append(makeCell(account.name));
+                row.append(makeCell(account.password));
+                row.append(makeCell(formatBalance(account.balance), 'balance'));
+                
+                const statusCell = document.createElement('td');
+                const status = document.createElement('span');
+                status.className = `status ${account.status}`;
+                status.textContent = account.status === 'active' ? 'نشط' : 'متوقف';
+                statusCell.append(status);
+                row.append(statusCell);
+                
+                const actionCell = document.createElement('td');
+                const deleteButton = document.createElement('button');
+                deleteButton.type = 'button';
+                deleteButton.className = 'row-delete';
+                deleteButton.dataset.deleteId = account.id;
+                deleteButton.setAttribute('aria-label', `حذف ${account.name}`);
+                deleteButton.textContent = '×';
+                actionCell.append(deleteButton);
+                row.append(actionCell);
+                body.append(row);
+            });
+
+            $('#emptyState').hidden = filtered.length !== 0;
+            $('#resultCount').textContent = `${filtered.length} سجلات معروضة`;
+        }
+
+        function renderLogs() {
+            const list = $('#activityList');
+            list.replaceChildren();
+            if (!state.logs.length) {
+                const empty = document.createElement('div');
+                empty.className = 'activity-empty';
+                empty.textContent = 'لا توجد عمليات مسجلة بعد.';
+                list.append(empty);
+                return;
+            }
+            state.logs.slice(0, 8).forEach((log) => {
+                const item = document.createElement('div');
+                item.className = 'activity-item';
+                const icon = document.createElement('span');
+                icon.className = `activity-icon${log.type === 'delete' ? ' coral' : ''}`;
+                icon.textContent = log.type === 'delete' ? '×' : log.type === 'charge' ? '↗' : '✦';
+                const copy = document.createElement('div');
+                const title = document.createElement('strong');
+                title.textContent = log.message;
+                const detail = document.createElement('small');
+                detail.textContent = log.type === 'charge' ? 'تحديث سحابي' : 'محرك Firebase';
+                copy.append(title, detail);
+                const time = document.createElement('span');
+                time.className = 'activity-time';
+                time.textContent = formatTime(log.time);
+                item.append(icon, copy, time);
+                list.append(item);
+            });
+        }
+
+        function renderAll() {
+            renderStats();
+            renderAccounts();
+            renderLogs();
+        }
+
+        $('#addForm').addEventListener('submit', async (event) => {
+            event.preventDefault();
+            const name = $('#nameInput').value.trim();
+            const account = $('#accountInput').value.trim();
+            const amount = Number($('#amountInput').value);
+            const pin = $('#pinInput').value.trim();
             
-            function addUser(){
-                fetch('/api/add_user',{
-                    method:'POST',
-                    headers:{'Content-Type':'application/json'},
-                    body:JSON.stringify({
-                        name:document.getElementById('name').value,
-                        account:document.getElementById('account').value,
-                        pin:document.getElementById('pin').value,
-                        balance:document.getElementById('amount').value
-                    })
-                }).then(r=>r.json()).then(d=>{log(d.message); loadUsers();});
+            if (!name || !account || !pin) {
+                setFeedback('addFeedback', 'أكمل جميع الحقول المطلوبة.', true);
+                return;
             }
             
-            function charge(){
-                fetch('/api/charge',{
-                    method:'POST',
-                    headers:{'Content-Type':'application/json'},
-                    body:JSON.stringify({
-                        account:document.getElementById('c_account').value,
-                        amount:document.getElementById('c_amount').value
-                    })
-                }).then(r=>r.json()).then(d=>{log(d.message); loadUsers();});
-            }
-            
-            function deleteUser(account) {
-                if(confirm('هل أنت متأكد من حذف الحساب ' + account + '؟')) {
-                    fetch('/api/delete_user',{
-                        method:'POST',
-                        headers:{'Content-Type':'application/json'},
-                        body:JSON.stringify({account: account})
-                    }).then(r=>r.json()).then(d=>{log(d.message); loadUsers();});
-                }
-            }
-            
-            function loadUsers() {
-                fetch('/api/users').then(r=>r.json()).then(data=>{
-                    const tbody = document.querySelector('#usersTable tbody'); tbody.innerHTML = '';
-                    if (data.users) {
-                        data.users.forEach(u => {
-                            tbody.innerHTML += `<tr>
-                                <td>${u.account}</td>
-                                <td>${u.name}</td>
-                                <td>${u.password}</td>
-                                <td>${u.balance}</td>
-                                <td><button class="delete-btn" onclick="deleteUser('${u.account}')">[X]</button></td>
-                            </tr>`;
-                        });
-                    }
-                    log("تم تحديث قائمة المستخدمين من Firebase.");
+            try {
+                const res = await fetch('/api/add_user', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({name, account, pin, balance: amount})
                 });
+                const data = await res.json();
+                
+                if (res.ok) {
+                    setFeedback('addFeedback', data.message);
+                    showToast(data.message);
+                    $('#addForm').reset();
+                    addLog(`تم إنشاء حساب لـ ${name}`, 'add');
+                    fetchUsers();
+                } else {
+                    setFeedback('addFeedback', data.message, true);
+                    showToast(data.message, 'error');
+                }
+            } catch (err) {
+                setFeedback('addFeedback', 'خطأ في الاتصال', true);
             }
-            loadUsers();
-        </script>
-    </body></html>
+        });
+
+        $('#chargeForm').addEventListener('submit', async (event) => {
+            event.preventDefault();
+            const account = $('#chargeAccountInput').value.trim();
+            const amount = Number($('#chargeAmountInput').value);
+            
+            if (!account || !amount) {
+                setFeedback('chargeFeedback', 'أكمل جميع الحقول المطلوبة.', true);
+                return;
+            }
+            
+            try {
+                const res = await fetch('/api/charge', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({account, amount})
+                });
+                const data = await res.json();
+                
+                if (res.ok) {
+                    setFeedback('chargeFeedback', data.message);
+                    showToast(data.message);
+                    $('#chargeForm').reset();
+                    addLog(`تم شحن رصيد ${account} بمبلغ ${amount}`, 'charge');
+                    fetchUsers();
+                } else {
+                    setFeedback('chargeFeedback', data.message, true);
+                    showToast(data.message, 'error');
+                }
+            } catch (err) {
+                setFeedback('chargeFeedback', 'خطأ في الاتصال', true);
+            }
+        });
+
+        $('#accountsBody').addEventListener('click', (event) => {
+            const button = event.target.closest('[data-delete-id]');
+            if (!button) return;
+            const account = state.accounts.find((item) => item.id === button.dataset.deleteId);
+            if (!account) return;
+            state.pendingDelete = account.id;
+            $('#dialogText').textContent = `سيتم حذف «${account.name}» نهائياً من Firebase. لا يمكن التراجع عن هذا الإجراء.`;
+            $('#confirmDialog').showModal();
+        });
+
+        function closeDialog() {
+            state.pendingDelete = null;
+            $('#confirmDialog').close();
+        }
+
+        $('#dialogClose').addEventListener('click', closeDialog);
+        $('#dialogCancel').addEventListener('click', closeDialog);
+        $('#dialogConfirm').addEventListener('click', async () => {
+            const account = state.accounts.find((item) => item.id === state.pendingDelete);
+            if (!account) return closeDialog();
+            
+            try {
+                const res = await fetch('/api/delete_user', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({account: state.pendingDelete})
+                });
+                const data = await res.json();
+                
+                closeDialog();
+                showToast(data.message);
+                addLog(`تم حذف ${account.name}`, 'delete');
+                fetchUsers();
+            } catch (err) {
+                showToast('خطأ في الاتصال', 'error');
+            }
+        });
+        $('#confirmDialog').addEventListener('click', (event) => {
+            if (event.target === $('#confirmDialog')) closeDialog();
+        });
+
+        $('#searchInput').addEventListener('input', renderAccounts);
+        $('#statusFilter').addEventListener('change', renderAccounts);
+        $('#clearLogs').addEventListener('click', () => {
+            state.logs = [];
+            renderLogs();
+            showToast('تم مسح سجل العمليات.');
+        });
+
+        $('#mobileMenu').addEventListener('click', () => $('#sidebar').classList.toggle('open'));
+        $$('.nav-link').forEach((link) => link.addEventListener('click', () => $('#sidebar').classList.remove('open')));
+
+        const reducedByPreference = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+        if (reducedByPreference) {
+            document.body.classList.add('reduced-effects');
+            $('#motionToggle').setAttribute('aria-pressed', 'true');
+            $('#motionLabel').textContent = 'المؤثرات متوقفة';
+        }
+        $('#motionToggle').addEventListener('click', () => {
+            const reduced = document.body.classList.toggle('reduced-effects');
+            $('#motionToggle').setAttribute('aria-pressed', String(reduced));
+            $('#motionLabel').textContent = reduced ? 'المؤثرات متوقفة' : 'المؤثرات مفعّلة';
+        });
+
+        const starfield = $('#starfield');
+        for (let index = 0; index < 62; index += 1) {
+            const star = document.createElement('i');
+            star.className = 'star';
+            star.style.top = `${Math.random() * 67}%`;
+            star.style.left = `${Math.random() * 100}%`;
+            star.style.animationDelay = `${Math.random() * 4}s`;
+            star.style.animationDuration = `${2 + Math.random() * 4}s`;
+            starfield.append(star);
+        }
+
+        // بدء جلب البيانات
+        fetchUsers();
+    </script>
+</body>
+</html>
 """
 
 @app.route('/admin', methods=['GET', 'POST'])
@@ -357,16 +748,16 @@ def admin_panel():
             session['logged_in'] = True
             return redirect(url_for('admin_panel'))
         else:
-            return render_template_string(LOGIN_TEMPLATE, error="ACCESS DENIED: WRONG PASSWORD")
+            return render_template_string(LOGIN_TEMPLATE, css=CSS, bg=BACKGROUND_HTML, error="ACCESS DENIED: WRONG PASSWORD")
 
     if not session.get('logged_in'):
-        return render_template_string(LOGIN_TEMPLATE)
+        return render_template_string(LOGIN_TEMPLATE, css=CSS, bg=BACKGROUND_HTML)
 
-    return render_template_string(DASHBOARD_TEMPLATE)
+    return render_template_string(DASHBOARD_TEMPLATE, css=CSS, bg=BACKGROUND_HTML)
 
 @app.route('/', defaults={'path': ''}, methods=['GET'])
 def catch_all(path):
-    return "Server is running. Go to /admin", 200
+    return redirect(url_for('admin_panel'))
 
 if __name__ == '__main__':
     port = int(os.environ.get("PORT", 5000))
