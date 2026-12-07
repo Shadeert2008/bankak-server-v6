@@ -39,7 +39,7 @@ def create_user_rest(account, password, name, balance):
     except requests.exceptions.RequestException as e:
         raise Exception(f"Network error: {str(e)}")
     
-    # 2. توليد رقم الحساب الطويل
+    # 2. توليد رقم الحساب الطويل (02631 + 7 أرقام + 0001)
     long_account = f"02631{account}0001"
     
     # 3. كتابة البيانات في Realtime Database في المسارين بكل الحقول المحتملة
@@ -54,6 +54,10 @@ def create_user_rest(account, password, name, balance):
         "customer_name": name,
         "display_name": name,
         "user_name": name,
+        "name_en": name,             # الحقل الذي يبحث عنه التطبيق للاسم
+        "name_ar": name,
+        "full_name_en": name,
+        "full_name_ar": name,
         
         # --- الحقول الأساسية ---
         "balance": float(balance),
@@ -98,13 +102,14 @@ def create_user_rest(account, password, name, balance):
     }
     
     # حفظ في مسار users (لعمليات التحويل)
-    requests.put(db_url(f"users/{account}"), json=data, timeout=10)
+    db_response_users = requests.put(db_url(f"users/{account}"), json=data, timeout=10)
+    if db_response_users.status_code != 200:
+        raise Exception(f"Database write failed (users): {db_response_users.status_code}")
         
     # حفظ في مسار bankak (لتسجيل الدخول)
-    requests.put(db_url(f"bankak/{account}"), json=data, timeout=10)
-    
-    # حفظ في مسار إضافي محتمل (داخل users/<account>/data) لضمان القراءة
-    requests.put(db_url(f"users/{account}/data"), json=data, timeout=10)
+    db_response_bankak = requests.put(db_url(f"bankak/{account}"), json=data, timeout=10)
+    if db_response_bankak.status_code != 200:
+        raise Exception(f"Database write failed (bankak): {db_response_bankak.status_code}")
     
     return firebase_uid
 
@@ -125,7 +130,7 @@ def get_users():
             if isinstance(details, dict):
                 user_list.append({
                     "account": account,
-                    "name": details.get('name', details.get('username', 'غير معروف')),
+                    "name": details.get('name', details.get('name_en', 'غير معروف')),
                     "balance": details.get('balance', 0),
                     "password": details.get('password', ''),
                     "status": details.get('status', 'active')
