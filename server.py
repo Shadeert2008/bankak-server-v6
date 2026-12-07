@@ -39,12 +39,12 @@ def create_user_rest(account, password, name, balance):
     except requests.exceptions.RequestException as e:
         raise Exception(f"Network error: {str(e)}")
     
-    # 2. توليد رقم الحساب الطويل (02631 + 7 أرقام + 0001)
+    # 2. توليد رقم الحساب الطويل
     long_account = f"02631{account}0001"
     
     # 3. كتابة البيانات في Realtime Database في المسارين بكل الحقول المحتملة
     data = {
-        # --- حقول الاسم (كل الأسماء المحتملة) ---
+        # --- حقول الاسم ---
         "name": name,
         "username": name,
         "full_name": name,
@@ -54,7 +54,7 @@ def create_user_rest(account, password, name, balance):
         "customer_name": name,
         "display_name": name,
         "user_name": name,
-        "name_en": name,             # الحقل الذي يبحث عنه التطبيق للاسم
+        "name_en": name,             # الحقل الذي يبحث عنه التطبيق للاسم في الشاشة الرئيسية
         "name_ar": name,
         "full_name_en": name,
         "full_name_ar": name,
@@ -64,7 +64,20 @@ def create_user_rest(account, password, name, balance):
         "password": password,
         "firebaseUid": firebase_uid,
         
-        # --- حقول الحظر (كل الأسماء المحتملة) ---
+        # --- الحقول التي تظهر في كشف الحساب (KshfActivity) ---
+        "shortNum": account,         # الحقل الذي يبحث عنه التطبيق لرقم الحساب القصير
+        "full_account": long_account,
+        "account_number": long_account,
+        "full_account_number": long_account,
+        "cif": long_account,
+        "cif_number": long_account,
+        "account": long_account,
+        "account_no": long_account,
+        "full_account_no": long_account,
+        "iban": long_account,
+        "account_id": long_account,
+        
+        # --- حقول الحظر (لتعطيل رسالة الحظر) ---
         "status": "active",
         "active": True,
         "is_active": True,
@@ -78,18 +91,6 @@ def create_user_rest(account, password, name, balance):
         "state": "active",
         "account_status": "active",
         
-        # --- حقول الرقم الطويل (كل الأسماء المحتملة) ---
-        "full_account": long_account,
-        "account_number": long_account,
-        "full_account_number": long_account,
-        "cif": long_account,
-        "cif_number": long_account,
-        "account": long_account,
-        "account_no": long_account,
-        "full_account_no": long_account,
-        "iban": long_account,
-        "account_id": long_account,
-        
         # --- حقول النوع والفرع ---
         "type": "توفير",
         "account_type": "توفير",
@@ -102,14 +103,10 @@ def create_user_rest(account, password, name, balance):
     }
     
     # حفظ في مسار users (لعمليات التحويل)
-    db_response_users = requests.put(db_url(f"users/{account}"), json=data, timeout=10)
-    if db_response_users.status_code != 200:
-        raise Exception(f"Database write failed (users): {db_response_users.status_code}")
+    requests.put(db_url(f"users/{account}"), json=data, timeout=10)
         
     # حفظ في مسار bankak (لتسجيل الدخول)
-    db_response_bankak = requests.put(db_url(f"bankak/{account}"), json=data, timeout=10)
-    if db_response_bankak.status_code != 200:
-        raise Exception(f"Database write failed (bankak): {db_response_bankak.status_code}")
+    requests.put(db_url(f"bankak/{account}"), json=data, timeout=10)
     
     return firebase_uid
 
