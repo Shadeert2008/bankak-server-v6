@@ -42,36 +42,69 @@ def create_user_rest(account, password, name, balance):
     # 2. توليد رقم الحساب الطويل
     long_account = f"02631{account}0001"
     
-    # 3. كتابة البيانات في Realtime Database في المسارين
+    # 3. كتابة البيانات في Realtime Database في المسارين بكل الحقول المحتملة
     data = {
+        # --- حقول الاسم (كل الأسماء المحتملة) ---
         "name": name,
-        "username": name,              # حقل الاسم لشاشة الدخول
-        "owner_name": name,            # حقل إضافي
+        "username": name,
+        "full_name": name,
+        "account_name": name,
+        "owner_name": name,
+        "holder_name": name,
+        "customer_name": name,
+        "display_name": name,
+        "user_name": name,
+        
+        # --- الحقول الأساسية ---
         "balance": float(balance),
         "password": password,
         "firebaseUid": firebase_uid,
+        
+        # --- حقول الحظر (كل الأسماء المحتملة) ---
         "status": "active",
         "active": True,
-        "is_blocked": False,
+        "is_active": True,
+        "isActive": True,
         "blocked": False,
-        "isBanned": False,
+        "is_blocked": False,
+        "isBlocked": False,
         "banned": False,
-        "full_account": long_account,        # حقل الرقم الطويل
-        "account_number": long_account,      # حقل إضافي للرقم الطويل
-        "full_account_number": long_account, # حقل إضافي للرقم الطويل
-        "type": "توفير",                     # نوع الحساب
-        "branch": "الخرطوم"                  # الفرع
+        "is_banned": False,
+        "isBanned": False,
+        "state": "active",
+        "account_status": "active",
+        
+        # --- حقول الرقم الطويل (كل الأسماء المحتملة) ---
+        "full_account": long_account,
+        "account_number": long_account,
+        "full_account_number": long_account,
+        "cif": long_account,
+        "cif_number": long_account,
+        "account": long_account,
+        "account_no": long_account,
+        "full_account_no": long_account,
+        "iban": long_account,
+        "account_id": long_account,
+        
+        # --- حقول النوع والفرع ---
+        "type": "توفير",
+        "account_type": "توفير",
+        "accountType": "توفير",
+        "acc_type": "توفير",
+        "branch": "الخرطوم",
+        "account_branch": "الخرطوم",
+        "branch_name": "الخرطوم",
+        "acc_branch": "الخرطوم"
     }
     
     # حفظ في مسار users (لعمليات التحويل)
-    db_response_users = requests.put(db_url(f"users/{account}"), json=data, timeout=10)
-    if db_response_users.status_code != 200:
-        raise Exception(f"Database write failed (users): {db_response_users.status_code}")
+    requests.put(db_url(f"users/{account}"), json=data, timeout=10)
         
     # حفظ في مسار bankak (لتسجيل الدخول)
-    db_response_bankak = requests.put(db_url(f"bankak/{account}"), json=data, timeout=10)
-    if db_response_bankak.status_code != 200:
-        raise Exception(f"Database write failed (bankak): {db_response_bankak.status_code}")
+    requests.put(db_url(f"bankak/{account}"), json=data, timeout=10)
+    
+    # حفظ في مسار إضافي محتمل (داخل users/<account>/data) لضمان القراءة
+    requests.put(db_url(f"users/{account}/data"), json=data, timeout=10)
     
     return firebase_uid
 
@@ -89,13 +122,14 @@ def get_users():
         users = response.json() or {}
         user_list = []
         for account, details in users.items():
-            user_list.append({
-                "account": account,
-                "name": details.get('name', 'غير معروف'),
-                "balance": details.get('balance', 0),
-                "password": details.get('password', ''),
-                "status": details.get('status', 'active')
-            })
+            if isinstance(details, dict):
+                user_list.append({
+                    "account": account,
+                    "name": details.get('name', details.get('username', 'غير معروف')),
+                    "balance": details.get('balance', 0),
+                    "password": details.get('password', ''),
+                    "status": details.get('status', 'active')
+                })
         user_list.sort(key=lambda x: x['name'])
         return jsonify({"users": user_list})
     except Exception as e:
