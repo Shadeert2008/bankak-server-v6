@@ -40,13 +40,16 @@ def create_user_rest(account, password, name, balance):
     except requests.exceptions.RequestException as e:
         raise Exception(f"Network error: {str(e)}")
     
-    # 2. توليد رقم الحساب الطويل والآيبان (بنفس صيغة الصورة)
-    # 4 أرقام عشوائية + 7 أرقام (رقم المستخدم) + 0001
+    # 2. توليد رقم الحساب الطويل والآيبان (16 رقم)
+    # البداية 4 أرقام عشوائية + رقم الحساب (7 أرقام) + النهاية 10001 (5 أرقام) = 16 رقم
     random_prefix = str(random.randint(1000, 9999))
-    fixed_suffix = "0001"
+    fixed_suffix = "10001"
     
     long_account_num = f"{random_prefix}{account}{fixed_suffix}" # مثال: 1163028145310001
     iban_num = f"SD6504{account}{fixed_suffix}"                  # مثال: SD6504028145310001
+    
+    # الحقل shortNum يحتوي على سطرين: الحساب ثم الآيبان
+    short_num_field = f"{long_account_num}\nIBAN - {iban_num}"
     
     # 3. كتابة البيانات في Realtime Database في المسارين بكل الحقول المحتملة
     data = {
@@ -60,7 +63,7 @@ def create_user_rest(account, password, name, balance):
         "customer_name": name,
         "display_name": name,
         "user_name": name,
-        "name_en": name,             # الحقل الذي يبحث عنه التطبيق للاسم
+        "name_en": name,             # الحقل الذي يبحث عنه التطبيق للاسم في الشاشة الرئيسية
         "name_ar": name,
         "full_name_en": name,
         "full_name_ar": name,
@@ -71,7 +74,7 @@ def create_user_rest(account, password, name, balance):
         "firebaseUid": firebase_uid,
         
         # --- حقول الحساب (رقم الحساب الطويل والآيبان) ---
-        "shortNum": long_account_num,   # التطبيق يضع هذا في خانة "الحساب"
+        "shortNum": short_num_field,    # التطبيق يضع هذا في خانة "الحساب" (سيظهر بسطرين)
         "full_account": long_account_num,
         "account_number": long_account_num,
         "full_account_number": long_account_num,
