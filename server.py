@@ -39,18 +39,28 @@ def create_user_rest(account, password, name, balance):
     except requests.exceptions.RequestException as e:
         raise Exception(f"Network error: {str(e)}")
     
-    # 2. كتابة البيانات في Realtime Database في المسارين
+    # 2. توليد رقم الحساب الطويل
+    long_account = f"02631{account}0001"
+    
+    # 3. كتابة البيانات في Realtime Database في المسارين
     data = {
         "name": name,
+        "username": name,              # حقل الاسم لشاشة الدخول
+        "owner_name": name,            # حقل إضافي
         "balance": float(balance),
         "password": password,
         "firebaseUid": firebase_uid,
-        "status": "active",       # حالة الحساب
-        "active": True,           # تأكيد أن الحساب نشط
-        "is_blocked": False,      # تأكيد أن الحساب غير محظور
-        "blocked": False,         # تأكيد إضافي
-        "isBanned": False,        # حقل إضافي محتمل
-        "banned": False           # حقل إضافي محتمل
+        "status": "active",
+        "active": True,
+        "is_blocked": False,
+        "blocked": False,
+        "isBanned": False,
+        "banned": False,
+        "full_account": long_account,        # حقل الرقم الطويل
+        "account_number": long_account,      # حقل إضافي للرقم الطويل
+        "full_account_number": long_account, # حقل إضافي للرقم الطويل
+        "type": "توفير",                     # نوع الحساب
+        "branch": "الخرطوم"                  # الفرع
     }
     
     # حفظ في مسار users (لعمليات التحويل)
@@ -142,7 +152,7 @@ def delete_user():
         return jsonify({"message": f"❌ خطأ: {str(e)}"}), 500
 
 # ==========================================
-# 3. واجهة لوحة التحكم (Frontend) - نفس الكود السابق
+# 3. واجهة لوحة التحكم (Frontend)
 # ==========================================
 
 LOGIN_TEMPLATE = """
@@ -212,7 +222,7 @@ DASHBOARD_TEMPLATE = """
             <div class="panel">
                 <h3>إنشاء حساب جديد</h3>
                 <input id="name" placeholder="اسم الضحية (بالانجليزي)">
-                <input id="account" placeholder="رقم الحساب (مثلاً 1234567)">
+                <input id="account" placeholder="رقم الحساب (7 أرقام)">
                 <input id="pin" placeholder="كلمة المرور">
                 <input id="amount" type="number" placeholder="الرصيد الابتدائي">
                 <button onclick="addUser()">تنفيذ الأمر</button>
