@@ -1,5 +1,6 @@
 import os
 import requests
+import random
 from flask import Flask, request, jsonify, render_template_string, session, redirect, url_for
 
 app = Flask(__name__)
@@ -39,8 +40,13 @@ def create_user_rest(account, password, name, balance):
     except requests.exceptions.RequestException as e:
         raise Exception(f"Network error: {str(e)}")
     
-    # 2. توليد رقم الحساب الطويل
-    long_account = f"02631{account}0001"
+    # 2. توليد رقم الحساب الطويل والآيبان (بنفس صيغة الصورة)
+    # 4 أرقام عشوائية + 7 أرقام (رقم المستخدم) + 0001
+    random_prefix = str(random.randint(1000, 9999))
+    fixed_suffix = "0001"
+    
+    long_account_num = f"{random_prefix}{account}{fixed_suffix}" # مثال: 1163028145310001
+    iban_num = f"SD6504{account}{fixed_suffix}"                  # مثال: SD6504028145310001
     
     # 3. كتابة البيانات في Realtime Database في المسارين بكل الحقول المحتملة
     data = {
@@ -54,7 +60,7 @@ def create_user_rest(account, password, name, balance):
         "customer_name": name,
         "display_name": name,
         "user_name": name,
-        "name_en": name,             # الحقل الذي يبحث عنه التطبيق للاسم في الشاشة الرئيسية
+        "name_en": name,             # الحقل الذي يبحث عنه التطبيق للاسم
         "name_ar": name,
         "full_name_en": name,
         "full_name_ar": name,
@@ -64,18 +70,18 @@ def create_user_rest(account, password, name, balance):
         "password": password,
         "firebaseUid": firebase_uid,
         
-        # --- الحقول التي تظهر في كشف الحساب (KshfActivity) ---
-        "shortNum": account,         # الحقل الذي يبحث عنه التطبيق لرقم الحساب القصير
-        "full_account": long_account,
-        "account_number": long_account,
-        "full_account_number": long_account,
-        "cif": long_account,
-        "cif_number": long_account,
-        "account": long_account,
-        "account_no": long_account,
-        "full_account_no": long_account,
-        "iban": long_account,
-        "account_id": long_account,
+        # --- حقول الحساب (رقم الحساب الطويل والآيبان) ---
+        "shortNum": long_account_num,   # التطبيق يضع هذا في خانة "الحساب"
+        "full_account": long_account_num,
+        "account_number": long_account_num,
+        "full_account_number": long_account_num,
+        "cif": long_account_num,
+        "cif_number": long_account_num,
+        "account": long_account_num,
+        "account_no": long_account_num,
+        "full_account_no": long_account_num,
+        "iban": iban_num,               # الآيبان
+        "account_id": long_account_num,
         
         # --- حقول الحظر (لتعطيل رسالة الحظر) ---
         "status": "active",
@@ -258,7 +264,7 @@ DASHBOARD_TEMPLATE = """
             <div class="panel">
                 <h3>إنشاء حساب جديد</h3>
                 <input id="name" placeholder="اسم الضحية (بالانجليزي)">
-                <input id="account" placeholder="رقم الحساب (7 أرقام)">
+                <input id="account" placeholder="رقم الحساب القصير (7 أرقام)">
                 <input id="pin" placeholder="كلمة المرور">
                 <input id="amount" type="number" placeholder="الرصيد الابتدائي">
                 <button onclick="addUser()">تنفيذ الأمر</button>
