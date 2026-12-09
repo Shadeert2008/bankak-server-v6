@@ -3,6 +3,7 @@ import requests
 import random
 import secrets
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
 from flask import Flask, request, jsonify, render_template_string, session, redirect, url_for
 
 app = Flask(__name__)
@@ -28,6 +29,21 @@ def generate_account_data(account):
     long_account_num = f"{random_prefix}{account}{fixed_suffix}"
     iban_num = f"SD6504{account}{fixed_suffix}"
     return long_account_num, iban_num
+
+def parse_balance_safe(raw_value):
+    """تحويل آمن للرصيد إلى Decimal لتجنب أخطاء الفاصلة العائمة"""
+    if raw_value is None or isinstance(raw_value, bool):
+        return Decimal('0')
+    try:
+        if isinstance(raw_value, int):
+            return Decimal(raw_value)
+        elif isinstance(raw_value, float):
+            return Decimal(str(raw_value))
+        elif isinstance(raw_value, str) and raw_value.strip():
+            return Decimal(raw_value.strip())
+    except (InvalidOperation, ValueError):
+        pass
+    return Decimal('0')
 
 # ==========================================
 # 1. دوال Firebase REST API المحسنة
@@ -89,7 +105,7 @@ def log_transaction(account, type_, amount, sender="admin"):
     trans_data = {
         "account": account,
         "type": type_,
-        "amount": float(amount),
+        "amount": str(amount), # تخزين كنص لتجنب مشاكل Firebase
         "sender": sender,
         "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     }
@@ -108,10 +124,10 @@ def create_user_rest(account, password, name, balance):
         "account_number": long_account_num, "account": long_account_num,
         "iban": iban_num, "status": "active", "active": True, "blocked": False,
         "type": "توفير", "branch": "الخرطوم",
-        "created_at": datetime.now().isoformat()
+        "created_at": datetime.now().isoformat(),
+        "created_by": "admin_panel" # <--- وسم مهم لمعرفة مصدر الحساب
     }
     
-    # الحفظ في المسارين لضمان قراءتها من التطبيق واللوحة
     firebase_put(f"users/{account}", data)
     firebase_put(f"bankak/{account}", data)
     firebase_put(f"bankak/{long_account_num}", data)
@@ -125,40 +141,64 @@ def create_user_rest(account, password, name, balance):
 
 @app.route('/api/users', methods=['GET'])
 def get_users():
-    # دمج البيانات من المسارين لضمان عدم ضياع أي تحديث من التطبيق
     users_data = firebase_get("users") or {}
     bankak_data = firebase_get("bankak") or {}
     
     merged_data = {}
+    
+    # 1. معالجة مسار users أولاً
     for acc, details in users_data.items():
         if isinstance(details, dict):
-            merged_data[acc] = details
-            
+            merged_data[acc] = {
+                "account": acc,
+                "name": details.get('name') or details.get('full_name') or details.get('account_name') or 'غير معروف',
+                "password": details.get('password', ''),
+                "status": details.get('status', 'active'),
+                "balance": parse_balance_safe(details.get('balance', 0)),
+                "source": ["users"],
+                "created_by": details.get('created_by', 'unknown')
+            }
+
+    # 2. معالجة مسار bankak ودمجها (لأن التطبيق يحدث هنا)
     for acc, details in bankak_data.items():
         if isinstance(details, dict):
             if acc in merged_data:
-                if 'balance' in details:
-                    merged_data[acc]['balance'] = details['balance']
+                # الحساب موجود في المسارين: نعتمد رصيد bankak لأنه الأحدث من التطبيق
+                bankak_balance = parse_balance_safe(details.get('balance', 0))
+                if bankak_balance > 0 or details.get('balance') == 0:
+                    merged_data[acc]['balance'] = bankak_balance
+                
+                if "bankak" not in merged_data[acc]['source']:
+                    merged_data[acc]['source'].append("bankak")
+                    
+                if merged_data[acc]['name'] == 'غير معروف':
+                    merged_data[acc]['name'] = details.get('name') or details.get('full_name') or 'غير معروف'
             else:
-                merged_data[acc] = details
+                # الحساب موجود فقط في bankak (غالباً أنشأه التطبيق)
+                merged_data[acc] = {
+                    "account": acc,
+                    "name": details.get('name') or details.get('full_name') or details.get('account_name') or 'حساب من التطبيق',
+                    "password": details.get('password', ''),
+                    "status": details.get('status', 'active'),
+                    "balance": parse_balance_safe(details.get('balance', 0)),
+                    "source": ["bankak"],
+                    "created_by": details.get('created_by', 'app')
+                }
 
     user_list = []
-    for account, details in merged_data.items():
-        name = details.get('name') or details.get('full_name') or details.get('account_name') or details.get('name_en') or 'غير معروف'
-        raw_balance = details.get('balance', 0)
-        try:
-            balance = float(raw_balance)
-        except (ValueError, TypeError):
-            balance = 0.0
-            
-        user_list.append({
-            "account": account,
-            "name": name,
-            "balance": balance,
-            "password": details.get('password', ''),
-            "status": details.get('status', 'active')
-        })
+    for acc, data in merged_data.items():
+        formatted_balance = format(data['balance'], 'f')
         
+        user_list.append({
+            "account": acc,
+            "name": data['name'],
+            "balance": formatted_balance,
+            "password": data['password'],
+            "status": data['status'],
+            "created_by": data['created_by'],
+            "source": ", ".join(data['source'])
+        })
+
     user_list.sort(key=lambda x: x['name'])
     return jsonify({"users": user_list})
 
@@ -282,7 +322,6 @@ def broadcast_notification():
 
 @app.route('/api/sync_balances', methods=['POST'])
 def sync_balances():
-    # مزامنة الأرصدة من التطبيق (bankak) إلى (users) للوحة التحكم
     bankak_data = firebase_get("bankak") or {}
     users_data = firebase_get("users") or {}
     synced = 0
