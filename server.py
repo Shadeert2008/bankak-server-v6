@@ -202,7 +202,6 @@ def broadcast_notification():
         
         count = 0
         for account in users.keys():
-            # إرسال الإشعار لكل حساب في مسار الإشعارات وفي بيانات المستخدم
             requests.post(db_url(f"notifications/{account}"), json=notif_data, timeout=10)
             requests.post(db_url(f"users/{account}/notifications"), json=notif_data, timeout=10)
             requests.post(db_url(f"bankak/{account}/notifications"), json=notif_data, timeout=10)
@@ -491,8 +490,14 @@ DASHBOARD_TEMPLATE = """
         const $$ = (selector) => [...document.querySelectorAll(selector)];
 
         async function fetchUsers() {
+            const tbody = document.querySelector('#accountsBody');
+            tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--muted);">جاري تحميل البيانات...</td></tr>';
+            
             try {
                 const response = await fetch('/api/users');
+                if (!response.ok) {
+                    throw new Error(`HTTP error! status: ${response.status}`);
+                }
                 const data = await response.json();
                 if (data.error) throw new Error(data.error);
                 
@@ -507,7 +512,9 @@ DASHBOARD_TEMPLATE = """
                 
                 renderAll();
             } catch (error) {
-                showToast('فشل الاتصال بالخادم: ' + error.message, 'error');
+                console.error("خطأ في جلب البيانات:", error);
+                tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;color:var(--coral);">فشل في الاتصال بقاعدة البيانات.<br>يرجى إعادة تحديث الصفحة (قد يكون هناك ضغط على الخادم).</td></tr>`;
+                showToast('فشل جلب البيانات. يرجى المحاولة مرة أخرى.', 'error');
             }
         }
 
@@ -589,7 +596,6 @@ DASHBOARD_TEMPLATE = """
                 actionCell.style.gap = '6px';
                 actionCell.style.justifyContent = 'center';
 
-                // Block/Unblock button
                 const blockButton = document.createElement('button');
                 blockButton.type = 'button';
                 blockButton.className = 'row-action';
@@ -599,7 +605,6 @@ DASHBOARD_TEMPLATE = """
                 blockButton.setAttribute('aria-label', account.status === 'active' ? `حظر ${account.name}` : `فك حظر ${account.name}`);
                 blockButton.textContent = account.status === 'active' ? '🚫' : '✅';
 
-                // Delete button
                 const deleteButton = document.createElement('button');
                 deleteButton.type = 'button';
                 deleteButton.className = 'row-delete';
