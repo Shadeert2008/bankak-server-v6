@@ -18,12 +18,17 @@ DATABASE_URL = "https://bok-admin-21318-default-rtdb.firebaseio.com"
 def db_url(path):
     return f"{DATABASE_URL}/{path}.json"
 
+def generate_account_data(account):
+    random_prefix = str(random.randint(1000, 9999))
+    fixed_suffix = "10001"
+    long_account_num = f"{random_prefix}{account}{fixed_suffix}"
+    iban_num = f"SD6504{account}{fixed_suffix}"
+    return long_account_num, iban_num
+
 def create_user_rest(account, password, name, balance):
-    """إنشاء مستخدم باستخدام Firebase REST API"""
     email = f"{account}@bankak.app"
     firebase_uid = f"manual_uid_{account}"
     
-    # 1. محاولة إنشاء المستخدم في Firebase Auth
     signup_url = f"https://identitytoolkit.googleapis.com/v1/accounts:signUp?key={API_KEY}"
     payload = {"email": email, "password": password, "returnSecureToken": True}
     
@@ -36,18 +41,11 @@ def create_user_rest(account, password, name, balance):
             signin_response = requests.post(signin_url, json=payload, timeout=10)
             if signin_response.status_code == 200:
                 firebase_uid = signin_response.json().get("localId")
-            else:
-                print(f"Auth failed for {account}, continuing to DB write.")
-    except requests.exceptions.RequestException as e:
-        print(f"Network error: {str(e)}")
+    except:
+        pass
     
-    # 2. توليد رقم الحساب الطويل والآيبان
-    random_prefix = str(random.randint(1000, 9999))
-    fixed_suffix = "10001"
-    long_account_num = f"{random_prefix}{account}{fixed_suffix}"
-    iban_num = f"SD6504{account}{fixed_suffix}"
+    long_account_num, iban_num = generate_account_data(account)
     
-    # 3. كتابة البيانات في Realtime Database
     data = {
         "name": name, "username": name, "full_name": name, "account_name": name,
         "owner_name": name, "holder_name": name, "customer_name": name,
@@ -70,7 +68,19 @@ def create_user_rest(account, password, name, balance):
     requests.put(db_url(f"users/{account}"), json=data, timeout=10)
     requests.put(db_url(f"bankak/{account}"), json=data, timeout=10)
     
-    return firebase_uid
+    # تسجيل الحركة (إنشاء الحساب)
+    log_transaction(account, "إنشاء حساب", balance, "system")
+
+def log_transaction(account, type, amount, sender="admin"):
+    """تسجيل حركة في سجل المعاملات"""
+    trans_data = {
+        "account": account,
+        "type": type,
+        "amount": float(amount),
+        "sender": sender,
+        "time": datetime.now().strftime("%Y-%m-%d %H:%M")
+    }
+    requests.post(db_url(f"transactions/{account}"), json=trans_data, timeout=10)
 
 # ==========================================
 # 2. واجهات API (Backend)
@@ -80,9 +90,6 @@ def create_user_rest(account, password, name, balance):
 def get_users():
     try:
         response = requests.get(db_url("users"), timeout=10)
-        if response.status_code != 200:
-            raise Exception(f"Failed to fetch users: {response.status_code}")
-        
         users = response.json() or {}
         user_list = []
         for account, details in users.items():
@@ -96,6 +103,28 @@ def get_users():
                 })
         user_list.sort(key=lambda x: x['name'])
         return jsonify({"users": user_list})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+@app.route('/api/transactions', methods=['GET'])
+def get_transactions():
+    """جلب آخر 50 حركة من قاعدة البيانات"""
+    try:
+        response = requests.get(db_url("transactions"), timeout=10)
+        data = response.json() or {}
+        trans_list = []
+        for account, t_data in data.items():
+            if isinstance(t_data, dict):
+                trans_list.append({
+                    "account": account,
+                    "type": t_data.get('type', 'غير معروف'),
+                    "amount": t_data.get('amount', 0),
+                    "sender": t_data.get('sender', 'admin'),
+                    "time": t_data.get('time', '')
+                })
+        # ترتيب حسب الوقت تنازلياً (آخر الحركات أولاً)
+        trans_list.sort(key=lambda x: x['time'], reverse=True)
+        return jsonify({"transactions": trans_list[:50]})
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
@@ -127,8 +156,11 @@ def charge():
         
         new_balance = float(current) + amount
         
-        requests.put(db_url(f"users/{account}/balance"), json=new_balance, timeout=10)
-        requests.put(db_url(f"bankak/{account}/balance"), json=new_balance, timeout=10)
+        requests.patch(db_url(f"users/{account}"), json={"balance": new_balance}, timeout=10)
+        requests.patch(db_url(f"bankak/{account}"), json={"balance": new_balance}, timeout=10)
+        
+        # تسجيل حركة الشحن
+        log_transaction(account, "شحن رصيد", amount, "admin")
         
         return jsonify({"message": f"✅ تم شحن {amount} ج.س للحساب {account}. الرصيد: {new_balance}"})
     except Exception as e:
@@ -139,10 +171,8 @@ def delete_user():
     try:
         data = request.json
         account = data.get('account')
-        
         requests.delete(db_url(f"users/{account}"), timeout=10)
         requests.delete(db_url(f"bankak/{account}"), timeout=10)
-            
         return jsonify({"message": f"🗑️ تم حذف الحساب {account}"})
     except Exception as e:
         return jsonify({"message": f"❌ خطأ: {str(e)}"}), 500
@@ -152,14 +182,7 @@ def block_user():
     try:
         data = request.json
         account = data.get('account')
-        # تحديث جميع الحقول المحتملة لمنع الدخول
-        updates = {
-            "status": "blocked",
-            "active": False, "is_active": False, "isActive": False,
-            "blocked": True, "is_blocked": True, "isBlocked": True,
-            "banned": True, "is_banned": True, "isBanned": True,
-            "state": "blocked", "account_status": "blocked"
-        }
+        updates = {"status": "blocked", "active": False, "blocked": True, "banned": True, "state": "blocked"}
         requests.patch(db_url(f"users/{account}"), json=updates, timeout=10)
         requests.patch(db_url(f"bankak/{account}"), json=updates, timeout=10)
         return jsonify({"message": f"🚫 تم حظر الحساب {account}"})
@@ -171,13 +194,7 @@ def unblock_user():
     try:
         data = request.json
         account = data.get('account')
-        updates = {
-            "status": "active",
-            "active": True, "is_active": True, "isActive": True,
-            "blocked": False, "is_blocked": False, "isBlocked": False,
-            "banned": False, "is_banned": False, "isBanned": False,
-            "state": "active", "account_status": "active"
-        }
+        updates = {"status": "active", "active": True, "blocked": False, "banned": False, "state": "active"}
         requests.patch(db_url(f"users/{account}"), json=updates, timeout=10)
         requests.patch(db_url(f"bankak/{account}"), json=updates, timeout=10)
         return jsonify({"message": f"✅ تم فك الحظر عن الحساب {account}"})
@@ -195,20 +212,36 @@ def broadcast_notification():
         response = requests.get(db_url("users"), timeout=10)
         users = response.json() or {}
         
-        notif_data = {
-            "title": title,
-            "message": message,
-            "time": time_now
-        }
-        
+        notif_data = {"title": title, "message": message, "time": time_now}
         count = 0
         for account in users.keys():
             requests.post(db_url(f"notifications/{account}"), json=notif_data, timeout=10)
             requests.post(db_url(f"users/{account}/notifications"), json=notif_data, timeout=10)
             requests.post(db_url(f"bankak/{account}/notifications"), json=notif_data, timeout=10)
             count += 1
-            
         return jsonify({"message": f"✅ تم إرسال الإشعار لجميع الحسابات ({count})"})
+    except Exception as e:
+        return jsonify({"message": f"❌ خطأ: {str(e)}"}), 500
+
+@app.route('/api/fix_data', methods=['POST'])
+def fix_data():
+    try:
+        response = requests.get(db_url("users"), timeout=10)
+        users = response.json() or {}
+        count = 0
+        for account, details in users.items():
+            if isinstance(details, dict):
+                if 'iban' not in details or not details['iban']:
+                    long_num, iban = generate_account_data(account)
+                    updates = {
+                        "shortNum": long_num, "full_account": long_num,
+                        "account_number": long_num, "full_account_number": long_num,
+                        "iban": iban, "type": "توفير", "branch": "الخرطوم"
+                    }
+                    requests.patch(db_url(f"users/{account}"), json=updates, timeout=10)
+                    requests.patch(db_url(f"bankak/{account}"), json=updates, timeout=10)
+                    count += 1
+        return jsonify({"message": f"✅ تم إصلاح {count} حساب"})
     except Exception as e:
         return jsonify({"message": f"❌ خطأ: {str(e)}"}), 500
 
@@ -468,6 +501,21 @@ DASHBOARD_TEMPLATE = """
                 <div class="table-footer"><span id="resultCount">0 سجل</span><span class="safe-badge"><i>✓</i> متصل بـ Firebase</span></div>
             </section>
 
+            <section class="panel accounts-panel" id="transactions-panel">
+                <div class="accounts-heading">
+                    <div><span class="section-kicker">TRANSACTIONS</span><h2>سجل الحركات</h2><p>كل زيادة أو نقصان في الأرصدة.</p></div>
+                    <div class="table-tools">
+                        <button onclick="fetchTransactions()" style="padding: 8px 12px; background: rgba(110,231,183,.2); border: 1px solid var(--green); border-radius: 5px; color: var(--green); font-size: 10px; cursor: pointer;">🔄 تحديث السجل</button>
+                    </div>
+                </div>
+                <div class="table-wrap">
+                    <table>
+                        <thead><tr><th>رقم الحساب</th><th>نوع الحركة</th><th>المبلغ</th><th>المصدر</th><th>الوقت</th></tr></thead>
+                        <tbody id="transactionsBody"></tbody>
+                    </table>
+                </div>
+            </section>
+
             <footer class="page-footer"><span>BANK ADMIN / CLOUD CONTROL</span><span>صُمم للتحكم — بيانات وهمية</span></footer>
         </main>
     </div>
@@ -482,6 +530,7 @@ DASHBOARD_TEMPLATE = """
     <script>
         const state = {
             accounts: [],
+            transactions: [],
             logs: [
                 { type: 'system', message: 'تم الاتصال بقاعدة بيانات Firebase', time: Date.now() }
             ],
@@ -497,9 +546,7 @@ DASHBOARD_TEMPLATE = """
             
             try {
                 const response = await fetch('/api/users');
-                if (!response.ok) {
-                    throw new Error(`HTTP error! status: ${response.status}`);
-                }
+                if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
                 const data = await response.json();
                 if (data.error) throw new Error(data.error);
                 
@@ -515,9 +562,42 @@ DASHBOARD_TEMPLATE = """
                 renderAll();
             } catch (error) {
                 console.error("خطأ في جلب البيانات:", error);
-                tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;color:var(--coral);">فشل في الاتصال بقاعدة البيانات.<br>يرجى إعادة تحديث الصفحة (قد يكون هناك ضغط على الخادم).</td></tr>`;
-                showToast('فشل جلب البيانات. يرجى المحاولة مرة أخرى.', 'error');
+                tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;color:var(--coral);">فشل في الاتصال بقاعدة البيانات.</td></tr>`;
+                showToast('فشل جلب البيانات.', 'error');
             }
+        }
+
+        async function fetchTransactions() {
+            try {
+                const response = await fetch('/api/transactions');
+                const data = await response.json();
+                if (data.transactions) {
+                    state.transactions = data.transactions;
+                    renderTransactions();
+                }
+            } catch (e) {
+                console.error("فشل جلب الحركات", e);
+            }
+        }
+
+        function renderTransactions() {
+            const tbody = document.querySelector('#transactionsBody');
+            tbody.innerHTML = '';
+            if (state.transactions.length === 0) {
+                tbody.innerHTML = '<tr><td colspan="5" style="text-align:center;color:var(--muted);">لا توجد حركات مسجلة بعد.</td></tr>';
+                return;
+            }
+            state.transactions.forEach(t => {
+                const tr = document.createElement('tr');
+                tr.innerHTML = `
+                    <td>${t.account}</td>
+                    <td style="color:${t.type.includes('شحن') ? 'var(--green)' : (t.type.includes('إنشاء') ? 'var(--cyan)' : 'var(--coral)')}">${t.type}</td>
+                    <td class="balance">${Number(t.amount).toLocaleString('en-US')} ج.س</td>
+                    <td>${t.sender === 'admin' ? 'الأدمن' : 'التطبيق'}</td>
+                    <td>${t.time}</td>
+                `;
+                tbody.appendChild(tr);
+            });
         }
 
         function formatBalance(value) {
@@ -685,6 +765,7 @@ DASHBOARD_TEMPLATE = """
                     $('#addForm').reset();
                     addLog(`تم إنشاء حساب لـ ${name}`, 'add');
                     fetchUsers();
+                    fetchTransactions();
                 } else {
                     setFeedback('addFeedback', data.message, true);
                     showToast(data.message, 'error');
@@ -718,6 +799,7 @@ DASHBOARD_TEMPLATE = """
                     $('#chargeForm').reset();
                     addLog(`تم شحن رصيد ${account} بمبلغ ${amount}`, 'charge');
                     fetchUsers();
+                    fetchTransactions();
                 } else {
                     setFeedback('chargeFeedback', data.message, true);
                     showToast(data.message, 'error');
@@ -787,7 +869,7 @@ DASHBOARD_TEMPLATE = """
                 const account = state.accounts.find((item) => item.id === deleteBtn.dataset.deleteId);
                 if (!account) return;
                 state.pendingDelete = account.id;
-                $('#dialogText').textContent = `سيتم حذف «${account.name}» نهائياً من Firebase. لا يمكن التراجع عن هذا الإجراء.`;
+                $('#dialogText').textContent = `سيتم حذف «${account.name}» نهائياً من Firebase.`;
                 $('#confirmDialog').showModal();
             }
         });
@@ -859,7 +941,11 @@ DASHBOARD_TEMPLATE = """
 
         // بدء جلب البيانات مع تحديث تلقائي كل 10 ثوانٍ
         fetchUsers();
-        setInterval(fetchUsers, 10000);
+        fetchTransactions();
+        setInterval(() => {
+            fetchUsers();
+            fetchTransactions();
+        }, 10000);
     </script>
 </body>
 </html>
