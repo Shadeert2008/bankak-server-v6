@@ -152,6 +152,7 @@ def block_user():
     try:
         data = request.json
         account = data.get('account')
+        # تحديث جميع الحقول المحتملة لمنع الدخول
         updates = {
             "status": "blocked",
             "active": False, "is_active": False, "isActive": False,
@@ -885,4 +886,4 @@ def catch_all(path):
 
 if __name__ == '__main__':
     port = int(os.environ.get("PORT", 5000))
-    app.run(host='0.0.0.0', port=port) 
+    app.run(host='0.0.0.0', port=port)
