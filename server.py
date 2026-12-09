@@ -91,7 +91,7 @@ def get_users():
                     "account": account,
                     "name": details.get('name', details.get('name_en', 'غير معروف')),
                     "balance": details.get('balance', 0),
-                    "password": details.get('password', ''),
+                    "password": details.get('password', 'بدون كلمة مرور'),
                     "status": details.get('status', 'active')
                 })
         user_list.sort(key=lambda x: x['name'])
@@ -454,6 +454,7 @@ DASHBOARD_TEMPLATE = """
                     <div class="table-tools">
                         <label class="search-box"><span>⌕</span><input id="searchInput" type="search" placeholder="ابحث بالاسم أو رقم الحساب"></label>
                         <select id="statusFilter"><option value="all">كل الحالات</option><option value="active">نشط</option><option value="blocked">محظور</option></select>
+                        <button onclick="fetchUsers()" style="padding: 8px 12px; background: rgba(167,139,250,.2); border: 1px solid var(--purple); border-radius: 5px; color: var(--purple-bright); font-size: 10px; cursor: pointer;">🔄 تحديث</button>
                     </div>
                 </div>
                 <div class="table-wrap">
@@ -855,8 +856,9 @@ DASHBOARD_TEMPLATE = """
             starfield.append(star);
         }
 
-        // بدء جلب البيانات
+        // بدء جلب البيانات مع تحديث تلقائي كل 10 ثوانٍ
         fetchUsers();
+        setInterval(fetchUsers, 10000);
     </script>
 </body>
 </html>
@@ -883,4 +885,4 @@ def catch_all(path):
 
 if __name__ == '__main__':
     port = int(os.environ.get("PORT", 5000))
-    app.run(host='0.0.0.0', port=port)
+    app.run(host='0.0.0.0', port=port) 
