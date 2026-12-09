@@ -1,19 +1,23 @@
 import os
 import requests
 import random
+import secrets
 from datetime import datetime
 from flask import Flask, request, jsonify, render_template_string, session, redirect, url_for
 
 app = Flask(__name__)
-app.secret_key = "super_secret_admin_key_1337_shadow"
+# تأمين الجلسة بمفتاح عشوائي قوي
+app.secret_key = secrets.token_hex(32)
+app.config.update(
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE='Lax',
+    SESSION_COOKIE_SECURE=False 
+)
 
-# --- إعدادات Firebase (الخاصة بمشروعك) ---
-API_KEY = "AIzaSyCaKDbVZ8O7CQ8rWAqPhWBt0lu_aicHB9U"
-DATABASE_URL = "https://bok-admin-21318-default-rtdb.firebaseio.com"
-
-# ==========================================
-# 1. دوال Firebase REST API
-# ==========================================
+# --- إعدادات Firebase ---
+API_KEY = os.environ.get("FIREBASE_API_KEY", "AIzaSyCaKDbVZ8O7CQ8rWAqPhWBt0lu_aicHB9U")
+DATABASE_URL = os.environ.get("FIREBASE_DB_URL", "https://bok-admin-21318-default-rtdb.firebaseio.com")
+ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "shadow@2008")
 
 def db_url(path):
     return f"{DATABASE_URL}/{path}.json"
@@ -25,62 +29,95 @@ def generate_account_data(account):
     iban_num = f"SD6504{account}{fixed_suffix}"
     return long_account_num, iban_num
 
-def create_user_rest(account, password, name, balance):
-    email = f"{account}@bankak.app"
-    firebase_uid = f"manual_uid_{account}"
-    
+# ==========================================
+# 1. دوال Firebase REST API المحسنة
+# ==========================================
+
+def firebase_auth_signup_or_login(email, password):
     signup_url = f"https://identitytoolkit.googleapis.com/v1/accounts:signUp?key={API_KEY}"
     payload = {"email": email, "password": password, "returnSecureToken": True}
-    
     try:
-        response = requests.post(signup_url, json=payload, timeout=10)
-        if response.status_code == 200:
-            firebase_uid = response.json().get("localId")
-        else:
-            signin_url = f"https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key={API_KEY}"
-            signin_response = requests.post(signin_url, json=payload, timeout=10)
-            if signin_response.status_code == 200:
-                firebase_uid = signin_response.json().get("localId")
-    except:
+        r = requests.post(signup_url, json=payload, timeout=10)
+        if r.status_code == 200:
+            return r.json().get("localId")
+        signin_url = f"https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key={API_KEY}"
+        r2 = requests.post(signin_url, json=payload, timeout=10)
+        if r2.status_code == 200:
+            return r2.json().get("localId")
+    except Exception:
         pass
-    
+    return f"manual_uid_{secrets.token_hex(4)}"
+
+def firebase_put(path, data):
+    try:
+        r = requests.put(db_url(path), json=data, timeout=10)
+        return r.status_code == 200
+    except Exception:
+        return False
+
+def firebase_patch(path, data):
+    try:
+        r = requests.patch(db_url(path), json=data, timeout=10)
+        return r.status_code == 200
+    except Exception:
+        return False
+
+def firebase_get(path):
+    try:
+        r = requests.get(db_url(path), timeout=10)
+        if r.status_code == 200:
+            return r.json()
+    except Exception:
+        pass
+    return None
+
+def firebase_delete(path):
+    try:
+        r = requests.delete(db_url(path), timeout=10)
+        return r.status_code == 200
+    except Exception:
+        return False
+
+def firebase_post(path, data):
+    try:
+        r = requests.post(db_url(path), json=data, timeout=10)
+        return r.status_code == 200
+    except Exception:
+        return False
+
+def log_transaction(account, type_, amount, sender="admin"):
+    trans_data = {
+        "account": account,
+        "type": type_,
+        "amount": float(amount),
+        "sender": sender,
+        "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    }
+    firebase_post(f"transactions/{account}", trans_data)
+
+def create_user_rest(account, password, name, balance):
+    email = f"{account}@bankak.app"
+    firebase_uid = firebase_auth_signup_or_login(email, password)
     long_account_num, iban_num = generate_account_data(account)
     
     data = {
-        "name": name, "username": name, "full_name": name, "account_name": name,
-        "owner_name": name, "holder_name": name, "customer_name": name,
-        "display_name": name, "user_name": name, "name_en": name, "name_ar": name,
-        "full_name_en": name, "full_name_ar": name,
-        "balance": float(balance), "password": password, "firebaseUid": firebase_uid,
+        "name": name, "username": name, "full_name": name,
+        "balance": float(balance), "password": password,
+        "firebaseUid": firebase_uid,
         "shortNum": long_account_num, "full_account": long_account_num,
-        "account_number": long_account_num, "full_account_number": long_account_num,
-        "cif": long_account_num, "cif_number": long_account_num,
-        "account": long_account_num, "account_no": long_account_num,
-        "full_account_no": long_account_num, "iban": iban_num, "account_id": long_account_num,
-        "status": "active", "active": True, "is_active": True, "isActive": True,
-        "blocked": False, "is_blocked": False, "isBlocked": False,
-        "banned": False, "is_banned": False, "isBanned": False,
-        "state": "active", "account_status": "active",
-        "type": "توفير", "account_type": "توفير", "accountType": "توفير", "acc_type": "توفير",
-        "branch": "الخرطوم", "account_branch": "الخرطوم", "branch_name": "الخرطوم", "acc_branch": "الخرطوم"
+        "account_number": long_account_num, "account": long_account_num,
+        "iban": iban_num, "status": "active", "active": True, "blocked": False,
+        "type": "توفير", "branch": "الخرطوم",
+        "created_at": datetime.now().isoformat()
     }
     
-    requests.put(db_url(f"users/{account}"), json=data, timeout=10)
-    requests.put(db_url(f"bankak/{account}"), json=data, timeout=10)
+    # الحفظ في المسارين لضمان قراءتها من التطبيق واللوحة
+    firebase_put(f"users/{account}", data)
+    firebase_put(f"bankak/{account}", data)
+    firebase_put(f"bankak/{long_account_num}", data)
     
-    # تسجيل الحركة (إنشاء الحساب)
     log_transaction(account, "إنشاء حساب", balance, "system")
-
-def log_transaction(account, type, amount, sender="admin"):
-    """تسجيل حركة في سجل المعاملات"""
-    trans_data = {
-        "account": account,
-        "type": type,
-        "amount": float(amount),
-        "sender": sender,
-        "time": datetime.now().strftime("%Y-%m-%d %H:%M")
-    }
-    requests.post(db_url(f"transactions/{account}"), json=trans_data, timeout=10)
+    return True
 
 # ==========================================
 # 2. واجهات API (Backend)
@@ -88,91 +125,116 @@ def log_transaction(account, type, amount, sender="admin"):
 
 @app.route('/api/users', methods=['GET'])
 def get_users():
-    try:
-        response = requests.get(db_url("users"), timeout=10)
-        users = response.json() or {}
-        user_list = []
-        for account, details in users.items():
-            if isinstance(details, dict):
-                user_list.append({
-                    "account": account,
-                    "name": details.get('name', details.get('name_en', 'غير معروف')),
-                    "balance": details.get('balance', 0),
-                    "password": details.get('password', 'بدون كلمة مرور'),
-                    "status": details.get('status', 'active')
-                })
-        user_list.sort(key=lambda x: x['name'])
-        return jsonify({"users": user_list})
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+    # دمج البيانات من المسارين لضمان عدم ضياع أي تحديث من التطبيق
+    users_data = firebase_get("users") or {}
+    bankak_data = firebase_get("bankak") or {}
+    
+    merged_data = {}
+    for acc, details in users_data.items():
+        if isinstance(details, dict):
+            merged_data[acc] = details
+            
+    for acc, details in bankak_data.items():
+        if isinstance(details, dict):
+            if acc in merged_data:
+                if 'balance' in details:
+                    merged_data[acc]['balance'] = details['balance']
+            else:
+                merged_data[acc] = details
+
+    user_list = []
+    for account, details in merged_data.items():
+        name = details.get('name') or details.get('full_name') or details.get('account_name') or details.get('name_en') or 'غير معروف'
+        raw_balance = details.get('balance', 0)
+        try:
+            balance = float(raw_balance)
+        except (ValueError, TypeError):
+            balance = 0.0
+            
+        user_list.append({
+            "account": account,
+            "name": name,
+            "balance": balance,
+            "password": details.get('password', ''),
+            "status": details.get('status', 'active')
+        })
+        
+    user_list.sort(key=lambda x: x['name'])
+    return jsonify({"users": user_list})
 
 @app.route('/api/transactions', methods=['GET'])
 def get_transactions():
-    """جلب آخر 50 حركة من قاعدة البيانات"""
-    try:
-        response = requests.get(db_url("transactions"), timeout=10)
-        data = response.json() or {}
-        trans_list = []
-        for account, t_data in data.items():
-            if isinstance(t_data, dict):
-                trans_list.append({
-                    "account": account,
-                    "type": t_data.get('type', 'غير معروف'),
-                    "amount": t_data.get('amount', 0),
-                    "sender": t_data.get('sender', 'admin'),
-                    "time": t_data.get('time', '')
-                })
-        # ترتيب حسب الوقت تنازلياً (آخر الحركات أولاً)
-        trans_list.sort(key=lambda x: x['time'], reverse=True)
-        return jsonify({"transactions": trans_list[:50]})
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+    data = firebase_get("transactions")
+    if data is None:
+        return jsonify({"error": "فشل جلب الحركات"}), 500
+    trans_list = []
+    for account, trans_dict in data.items():
+        if isinstance(trans_dict, dict):
+            for push_id, t in trans_dict.items():
+                if isinstance(t, dict):
+                    trans_list.append({
+                        "account": account,
+                        "type": t.get('type', 'غير معروف'),
+                        "amount": t.get('amount', 0),
+                        "sender": t.get('sender', 'admin'),
+                        "time": t.get('time', '')
+                    })
+    trans_list.sort(key=lambda x: x.get('time', ''), reverse=True)
+    return jsonify({"transactions": trans_list[:50]})
 
 @app.route('/api/add_user', methods=['POST'])
 def add_user():
     try:
-        data = request.json
-        account = data.get('account')
-        name = data.get('name')
-        pin = data.get('pin')
+        data = request.json or {}
+        account = str(data.get('account', '')).strip()
+        name = str(data.get('name', '')).strip()
+        pin = str(data.get('pin', '')).strip()
         balance = float(data.get('balance', 0))
         
-        create_user_rest(account, pin, name, balance)
-        return jsonify({"message": f"✅ تم إنشاء الحساب {account} بنجاح"})
+        if not account or not name or not pin:
+            return jsonify({"message": "❌ جميع الحقول مطلوبة"}), 400
+        if len(account) != 7 or not account.isdigit():
+            return jsonify({"message": "❌ رقم الحساب يجب أن يكون 7 أرقام"}), 400
+        if balance < 0:
+            return jsonify({"message": "❌ الرصيد لا يمكن أن يكون سالباً"}), 400
+        
+        if create_user_rest(account, pin, name, balance):
+            return jsonify({"message": f"✅ تم إنشاء الحساب {account} بنجاح"})
+        return jsonify({"message": "❌ فشل حفظ البيانات في Firebase"}), 500
     except Exception as e:
         return jsonify({"message": f"❌ خطأ: {str(e)}"}), 500
 
 @app.route('/api/charge', methods=['POST'])
 def charge():
     try:
-        data = request.json
-        account = data.get('account')
+        data = request.json or {}
+        account = str(data.get('account', '')).strip()
         amount = float(data.get('amount', 0))
         
-        bal_response = requests.get(db_url(f"users/{account}/balance"), timeout=10)
-        current = bal_response.json() if bal_response.status_code == 200 else 0
-        if current is None:
-            current = 0
+        if not account or amount <= 0:
+            return jsonify({"message": "❌ بيانات غير صالحة"}), 400
         
+        current = firebase_get(f"users/{account}/balance") or 0
         new_balance = float(current) + amount
         
-        requests.patch(db_url(f"users/{account}"), json={"balance": new_balance}, timeout=10)
-        requests.patch(db_url(f"bankak/{account}"), json={"balance": new_balance}, timeout=10)
+        ok = firebase_patch(f"users/{account}", {"balance": new_balance})
+        firebase_patch(f"bankak/{account}", {"balance": new_balance})
         
-        # تسجيل حركة الشحن
-        log_transaction(account, "شحن رصيد", amount, "admin")
-        
-        return jsonify({"message": f"✅ تم شحن {amount} ج.س للحساب {account}. الرصيد: {new_balance}"})
+        if ok:
+            log_transaction(account, "شحن رصيد", amount, "admin")
+            return jsonify({"message": f"✅ تم شحن {amount} ج.س للحساب {account}. الرصيد: {new_balance}"})
+        return jsonify({"message": "❌ فشل تحديث الرصيد"}), 500
     except Exception as e:
         return jsonify({"message": f"❌ خطأ: {str(e)}"}), 500
 
 @app.route('/api/delete_user', methods=['POST'])
 def delete_user():
     try:
-        data = request.json
-        account = data.get('account')
-        requests.delete(db_url(f"users/{account}"), timeout=10)
-        requests.delete(db_url(f"bankak/{account}"), timeout=10)
+        account = str((request.json or {}).get('account', '')).strip()
+        if not account:
+            return jsonify({"message": "❌ رقم الحساب مطلوب"}), 400
+        firebase_delete(f"users/{account}")
+        firebase_delete(f"bankak/{account}")
         return jsonify({"message": f"🗑️ تم حذف الحساب {account}"})
     except Exception as e:
         return jsonify({"message": f"❌ خطأ: {str(e)}"}), 500
@@ -180,11 +242,10 @@ def delete_user():
 @app.route('/api/block_user', methods=['POST'])
 def block_user():
     try:
-        data = request.json
-        account = data.get('account')
-        updates = {"status": "blocked", "active": False, "blocked": True, "banned": True, "state": "blocked"}
-        requests.patch(db_url(f"users/{account}"), json=updates, timeout=10)
-        requests.patch(db_url(f"bankak/{account}"), json=updates, timeout=10)
+        account = str((request.json or {}).get('account', '')).strip()
+        updates = {"status": "blocked", "active": False, "blocked": True}
+        firebase_patch(f"users/{account}", updates)
+        firebase_patch(f"bankak/{account}", updates)
         return jsonify({"message": f"🚫 تم حظر الحساب {account}"})
     except Exception as e:
         return jsonify({"message": f"❌ خطأ: {str(e)}"}), 500
@@ -192,11 +253,10 @@ def block_user():
 @app.route('/api/unblock_user', methods=['POST'])
 def unblock_user():
     try:
-        data = request.json
-        account = data.get('account')
-        updates = {"status": "active", "active": True, "blocked": False, "banned": False, "state": "active"}
-        requests.patch(db_url(f"users/{account}"), json=updates, timeout=10)
-        requests.patch(db_url(f"bankak/{account}"), json=updates, timeout=10)
+        account = str((request.json or {}).get('account', '')).strip()
+        updates = {"status": "active", "active": True, "blocked": False}
+        firebase_patch(f"users/{account}", updates)
+        firebase_patch(f"bankak/{account}", updates)
         return jsonify({"message": f"✅ تم فك الحظر عن الحساب {account}"})
     except Exception as e:
         return jsonify({"message": f"❌ خطأ: {str(e)}"}), 500
@@ -204,46 +264,36 @@ def unblock_user():
 @app.route('/api/broadcast_notification', methods=['POST'])
 def broadcast_notification():
     try:
-        data = request.json
-        title = data.get('title')
-        message = data.get('message')
-        time_now = datetime.now().strftime("%Y-%m-%d %H:%M")
+        data = request.json or {}
+        title = data.get('title', '').strip()
+        message = data.get('message', '').strip()
+        if not title or not message:
+            return jsonify({"message": "❌ العنوان والنص مطلوبان"}), 400
         
-        response = requests.get(db_url("users"), timeout=10)
-        users = response.json() or {}
-        
-        notif_data = {"title": title, "message": message, "time": time_now}
+        users = firebase_get("users") or {}
+        notif = {"title": title, "message": message, "time": datetime.now().strftime("%Y-%m-%d %H:%M")}
         count = 0
         for account in users.keys():
-            requests.post(db_url(f"notifications/{account}"), json=notif_data, timeout=10)
-            requests.post(db_url(f"users/{account}/notifications"), json=notif_data, timeout=10)
-            requests.post(db_url(f"bankak/{account}/notifications"), json=notif_data, timeout=10)
+            firebase_post(f"notifications/{account}", notif)
             count += 1
-        return jsonify({"message": f"✅ تم إرسال الإشعار لجميع الحسابات ({count})"})
+        return jsonify({"message": f"✅ تم إرسال الإشعار لـ {count} حساب"})
     except Exception as e:
         return jsonify({"message": f"❌ خطأ: {str(e)}"}), 500
 
-@app.route('/api/fix_data', methods=['POST'])
-def fix_data():
-    try:
-        response = requests.get(db_url("users"), timeout=10)
-        users = response.json() or {}
-        count = 0
-        for account, details in users.items():
-            if isinstance(details, dict):
-                if 'iban' not in details or not details['iban']:
-                    long_num, iban = generate_account_data(account)
-                    updates = {
-                        "shortNum": long_num, "full_account": long_num,
-                        "account_number": long_num, "full_account_number": long_num,
-                        "iban": iban, "type": "توفير", "branch": "الخرطوم"
-                    }
-                    requests.patch(db_url(f"users/{account}"), json=updates, timeout=10)
-                    requests.patch(db_url(f"bankak/{account}"), json=updates, timeout=10)
-                    count += 1
-        return jsonify({"message": f"✅ تم إصلاح {count} حساب"})
-    except Exception as e:
-        return jsonify({"message": f"❌ خطأ: {str(e)}"}), 500
+@app.route('/api/sync_balances', methods=['POST'])
+def sync_balances():
+    # مزامنة الأرصدة من التطبيق (bankak) إلى (users) للوحة التحكم
+    bankak_data = firebase_get("bankak") or {}
+    users_data = firebase_get("users") or {}
+    synced = 0
+    
+    for acc, b_details in bankak_data.items():
+        if isinstance(b_details, dict) and 'balance' in b_details:
+            if acc in users_data:
+                firebase_patch(f"users/{acc}", {"balance": b_details['balance']})
+                synced += 1
+                
+    return jsonify({"message": f"✅ تمت مزامنة {synced} حساب بنجاح"})
 
 # ==========================================
 # 3. واجهة لوحة التحكم (Frontend)
@@ -489,6 +539,7 @@ DASHBOARD_TEMPLATE = """
                         <label class="search-box"><span>⌕</span><input id="searchInput" type="search" placeholder="ابحث بالاسم أو رقم الحساب"></label>
                         <select id="statusFilter"><option value="all">كل الحالات</option><option value="active">نشط</option><option value="blocked">محظور</option></select>
                         <button onclick="fetchUsers()" style="padding: 8px 12px; background: rgba(167,139,250,.2); border: 1px solid var(--purple); border-radius: 5px; color: var(--purple-bright); font-size: 10px; cursor: pointer;">🔄 تحديث</button>
+                        <button onclick="syncBalances()" style="padding: 8px 12px; background: rgba(251,113,133,.2); border: 1px solid var(--coral); border-radius: 5px; color: var(--coral); font-size: 10px; cursor: pointer;">🔄 مزامنة الأرصدة</button>
                     </div>
                 </div>
                 <div class="table-wrap">
@@ -538,7 +589,6 @@ DASHBOARD_TEMPLATE = """
         };
 
         const $ = (selector) => document.querySelector(selector);
-        const $$ = (selector) => [...document.querySelectorAll(selector)];
 
         async function fetchUsers() {
             const tbody = document.querySelector('#accountsBody');
@@ -577,6 +627,18 @@ DASHBOARD_TEMPLATE = """
                 }
             } catch (e) {
                 console.error("فشل جلب الحركات", e);
+            }
+        }
+
+        async function syncBalances() {
+            try {
+                showToast('جاري المزامنة...', 'success');
+                const res = await fetch('/api/sync_balances', { method: 'POST' });
+                const data = await res.json();
+                showToast(data.message);
+                fetchUsers();
+            } catch (e) {
+                showToast('فشل المزامنة', 'error');
             }
         }
 
@@ -955,7 +1017,7 @@ DASHBOARD_TEMPLATE = """
 def admin_panel():
     if request.method == 'POST':
         password = request.form.get('password')
-        if password == 'shadow@2008':
+        if password == ADMIN_PASSWORD:
             session['logged_in'] = True
             return redirect(url_for('admin_panel'))
         else:
