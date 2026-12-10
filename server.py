@@ -43,6 +43,21 @@ def parse_balance_safe(raw_value):
         pass
     return Decimal('0')
 
+def get_latest_trans_time(record):
+    """استخراج وقت آخر حركة من داخل سجل المستخدم لمقارنة الأحدث"""
+    if not isinstance(record, dict):
+        return ""
+    trans = record.get('transactions', {})
+    if not isinstance(trans, dict):
+        return ""
+    times = []
+    for t in trans.values():
+        if isinstance(t, dict) and 'time' in t:
+            times.append(str(t['time']))
+    if times:
+        return max(times) # يعيد تاريخ آخر حركة
+    return ""
+
 # ==========================================
 # 1. دوال Firebase REST API المحسنة
 # ==========================================
@@ -141,6 +156,7 @@ def get_users():
                 "password": details.get('password', ''),
                 "status": details.get('status', 'active'),
                 "balance": parse_balance_safe(details.get('balance', 0)),
+                "latest_trans_time": get_latest_trans_time(details), # وقت آخر حركة في users
                 "source": ["users"],
                 "created_by": details.get('created_by', 'unknown')
             }
@@ -157,11 +173,10 @@ def get_users():
         
         matched_acc = None
         
-        # أ) هل المفتاح نفسه موجود في users؟
+        # البحث عن الحساب المطابق
         if b_key in merged_data:
             matched_acc = b_key
         else:
-            # ب) البحث عن رقم الحساب (7 أرقام) داخل الحقول الطويلة
             for u_acc in merged_data.keys():
                 if (u_acc in b_key or 
                     u_acc in b_short_num or 
@@ -172,9 +187,22 @@ def get_users():
                     break
         
         if matched_acc:
-            # تم العثور على تطابق! نحدث الرصيد بالسجل الجديد من bankak (لأنه الأحدث)
+            # الحساب موجود في المسارين.. نقارن وقت آخر حركة لمعرفة أيهما أحدث
             bankak_balance = parse_balance_safe(b_details.get('balance', 0))
-            merged_data[matched_acc]['balance'] = bankak_balance
+            bankak_trans_time = get_latest_trans_time(b_details)
+            users_trans_time = merged_data[matched_acc]['latest_trans_time']
+            
+            if bankak_trans_time > users_trans_time:
+                # الحركة الأخيرة كانت في bankak (قام بإرسال أموال) -> نعتمد رصيد bankak
+                merged_data[matched_acc]['balance'] = bankak_balance
+                merged_data[matched_acc]['latest_trans_time'] = bankak_trans_time
+            elif users_trans_time > bankak_trans_time:
+                # الحركة الأخيرة كانت في users (قام باستلام أموال) -> نعتمد رصيد users
+                pass 
+            else:
+                # لا توجد حركات أو الوقت متساوي، نستخدم رصيد bankak للتحديثات المباشرة
+                if bankak_balance != merged_data[matched_acc]['balance']:
+                    merged_data[matched_acc]['balance'] = bankak_balance
             
             if "bankak" not in merged_data[matched_acc]['source']:
                 merged_data[matched_acc]['source'].append("bankak")
@@ -191,6 +219,7 @@ def get_users():
                     "password": b_details.get('password', ''),
                     "status": b_details.get('status', 'active'),
                     "balance": parse_balance_safe(b_details.get('balance', 0)),
+                    "latest_trans_time": get_latest_trans_time(b_details),
                     "source": ["bankak"],
                     "created_by": b_details.get('created_by', 'app')
                 }
@@ -330,6 +359,7 @@ def broadcast_notification():
 
 @app.route('/api/sync_balances', methods=['POST'])
 def sync_balances():
+    # هذه الدالة تبقى للطوارئ، لكن لوحة التحكم الآن تقرأ الأحدث تلقائياً
     bankak_data = firebase_get("bankak") or {}
     users_data = firebase_get("users") or {}
     synced = 0
@@ -337,12 +367,10 @@ def sync_balances():
     for b_key, b_details in bankak_data.items():
         if isinstance(b_details, dict) and 'balance' in b_details:
             b_short_num = str(b_details.get('shortNum', ''))
-            matched = False
             for u_acc in users_data.keys():
                 if u_acc in b_key or u_acc in b_short_num:
                     firebase_patch(f"users/{u_acc}", {"balance": b_details['balance']})
                     synced += 1
-                    matched = True
                     break
                 
     return jsonify({"message": f"✅ تمت مزامنة {synced} حساب بنجاح"})
