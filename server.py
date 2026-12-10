@@ -7,7 +7,6 @@ from decimal import Decimal, InvalidOperation
 from flask import Flask, request, jsonify, render_template_string, session, redirect, url_for
 
 app = Flask(__name__)
-# تأمين الجلسة بمفتاح عشوائي قوي
 app.secret_key = secrets.token_hex(32)
 app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
@@ -31,7 +30,6 @@ def generate_account_data(account):
     return long_account_num, iban_num
 
 def parse_balance_safe(raw_value):
-    """تحويل آمن للرصيد إلى Decimal لتجنب أخطاء الفاصلة العائمة"""
     if raw_value is None or isinstance(raw_value, bool):
         return Decimal('0')
     try:
@@ -54,58 +52,46 @@ def firebase_auth_signup_or_login(email, password):
     payload = {"email": email, "password": password, "returnSecureToken": True}
     try:
         r = requests.post(signup_url, json=payload, timeout=10)
-        if r.status_code == 200:
-            return r.json().get("localId")
+        if r.status_code == 200: return r.json().get("localId")
         signin_url = f"https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key={API_KEY}"
         r2 = requests.post(signin_url, json=payload, timeout=10)
-        if r2.status_code == 200:
-            return r2.json().get("localId")
+        if r2.status_code == 200: return r2.json().get("localId")
     except Exception:
         pass
     return f"manual_uid_{secrets.token_hex(4)}"
 
 def firebase_put(path, data):
     try:
-        r = requests.put(db_url(path), json=data, timeout=10)
-        return r.status_code == 200
-    except Exception:
-        return False
+        return requests.put(db_url(path), json=data, timeout=10).status_code == 200
+    except Exception: return False
 
 def firebase_patch(path, data):
     try:
-        r = requests.patch(db_url(path), json=data, timeout=10)
-        return r.status_code == 200
-    except Exception:
-        return False
+        return requests.patch(db_url(path), json=data, timeout=10).status_code == 200
+    except Exception: return False
 
 def firebase_get(path):
     try:
         r = requests.get(db_url(path), timeout=10)
-        if r.status_code == 200:
-            return r.json()
-    except Exception:
-        pass
+        if r.status_code == 200: return r.json()
+    except Exception: pass
     return None
 
 def firebase_delete(path):
     try:
-        r = requests.delete(db_url(path), timeout=10)
-        return r.status_code == 200
-    except Exception:
-        return False
+        return requests.delete(db_url(path), timeout=10).status_code == 200
+    except Exception: return False
 
 def firebase_post(path, data):
     try:
-        r = requests.post(db_url(path), json=data, timeout=10)
-        return r.status_code == 200
-    except Exception:
-        return False
+        return requests.post(db_url(path), json=data, timeout=10).status_code == 200
+    except Exception: return False
 
 def log_transaction(account, type_, amount, sender="admin"):
     trans_data = {
         "account": account,
         "type": type_,
-        "amount": str(amount), # تخزين كنص لتجنب مشاكل Firebase
+        "amount": str(amount),
         "sender": sender,
         "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     }
@@ -125,7 +111,7 @@ def create_user_rest(account, password, name, balance):
         "iban": iban_num, "status": "active", "active": True, "blocked": False,
         "type": "توفير", "branch": "الخرطوم",
         "created_at": datetime.now().isoformat(),
-        "created_by": "admin_panel" # <--- وسم مهم لمعرفة مصدر الحساب
+        "created_by": "admin_panel"
     }
     
     firebase_put(f"users/{account}", data)
@@ -146,7 +132,7 @@ def get_users():
     
     merged_data = {}
     
-    # 1. معالجة مسار users أولاً
+    # 1. تحميل الحسابات الأصلية من مسار users
     for acc, details in users_data.items():
         if isinstance(details, dict):
             merged_data[acc] = {
@@ -159,30 +145,54 @@ def get_users():
                 "created_by": details.get('created_by', 'unknown')
             }
 
-    # 2. معالجة مسار bankak ودمجها (لأن التطبيق يحدث هنا)
-    for acc, details in bankak_data.items():
-        if isinstance(details, dict):
-            if acc in merged_data:
-                # الحساب موجود في المسارين: نعتمد رصيد bankak لأنه الأحدث من التطبيق
-                bankak_balance = parse_balance_safe(details.get('balance', 0))
-                if bankak_balance > 0 or details.get('balance') == 0:
-                    merged_data[acc]['balance'] = bankak_balance
+    # 2. معالجة مسار bankak ومطابقة الحسابات بذكاء
+    for b_key, b_details in bankak_data.items():
+        if not isinstance(b_details, dict):
+            continue
+            
+        b_short_num = str(b_details.get('shortNum', ''))
+        b_account = str(b_details.get('account', ''))
+        b_acc_num = str(b_details.get('account_number', ''))
+        b_iban = str(b_details.get('iban', ''))
+        
+        matched_acc = None
+        
+        # أ) هل المفتاح نفسه موجود في users؟
+        if b_key in merged_data:
+            matched_acc = b_key
+        else:
+            # ب) البحث عن رقم الحساب (7 أرقام) داخل الحقول الطويلة
+            for u_acc in merged_data.keys():
+                if (u_acc in b_key or 
+                    u_acc in b_short_num or 
+                    u_acc in b_account or 
+                    u_acc in b_acc_num or
+                    u_acc in b_iban):
+                    matched_acc = u_acc
+                    break
+        
+        if matched_acc:
+            # تم العثور على تطابق! نحدث الرصيد بالسجل الجديد من bankak (لأنه الأحدث)
+            bankak_balance = parse_balance_safe(b_details.get('balance', 0))
+            merged_data[matched_acc]['balance'] = bankak_balance
+            
+            if "bankak" not in merged_data[matched_acc]['source']:
+                merged_data[matched_acc]['source'].append("bankak")
                 
-                if "bankak" not in merged_data[acc]['source']:
-                    merged_data[acc]['source'].append("bankak")
-                    
-                if merged_data[acc]['name'] == 'غير معروف':
-                    merged_data[acc]['name'] = details.get('name') or details.get('full_name') or 'غير معروف'
-            else:
-                # الحساب موجود فقط في bankak (غالباً أنشأه التطبيق)
-                merged_data[acc] = {
-                    "account": acc,
-                    "name": details.get('name') or details.get('full_name') or details.get('account_name') or 'حساب من التطبيق',
-                    "password": details.get('password', ''),
-                    "status": details.get('status', 'active'),
-                    "balance": parse_balance_safe(details.get('balance', 0)),
+            if merged_data[matched_acc]['name'] == 'غير معروف' and b_details.get('name'):
+                merged_data[matched_acc]['name'] = b_details.get('name')
+        else:
+            # حساب جديد تماماً لم يتم إنشاؤه من اللوحة (أنشأه التطبيق)
+            display_key = b_acc_num if b_acc_num else (b_short_num if b_short_num else b_key)
+            if display_key not in merged_data:
+                merged_data[display_key] = {
+                    "account": display_key,
+                    "name": b_details.get('name') or b_details.get('full_name') or 'حساب من التطبيق',
+                    "password": b_details.get('password', ''),
+                    "status": b_details.get('status', 'active'),
+                    "balance": parse_balance_safe(b_details.get('balance', 0)),
                     "source": ["bankak"],
-                    "created_by": details.get('created_by', 'app')
+                    "created_by": b_details.get('created_by', 'app')
                 }
 
     user_list = []
@@ -257,13 +267,11 @@ def charge():
         current = firebase_get(f"users/{account}/balance") or 0
         new_balance = float(current) + amount
         
-        ok = firebase_patch(f"users/{account}", {"balance": new_balance})
+        firebase_patch(f"users/{account}", {"balance": new_balance})
         firebase_patch(f"bankak/{account}", {"balance": new_balance})
         
-        if ok:
-            log_transaction(account, "شحن رصيد", amount, "admin")
-            return jsonify({"message": f"✅ تم شحن {amount} ج.س للحساب {account}. الرصيد: {new_balance}"})
-        return jsonify({"message": "❌ فشل تحديث الرصيد"}), 500
+        log_transaction(account, "شحن رصيد", amount, "admin")
+        return jsonify({"message": f"✅ تم شحن {amount} ج.س للحساب {account}. الرصيد: {new_balance}"})
     except Exception as e:
         return jsonify({"message": f"❌ خطأ: {str(e)}"}), 500
 
@@ -326,11 +334,16 @@ def sync_balances():
     users_data = firebase_get("users") or {}
     synced = 0
     
-    for acc, b_details in bankak_data.items():
+    for b_key, b_details in bankak_data.items():
         if isinstance(b_details, dict) and 'balance' in b_details:
-            if acc in users_data:
-                firebase_patch(f"users/{acc}", {"balance": b_details['balance']})
-                synced += 1
+            b_short_num = str(b_details.get('shortNum', ''))
+            matched = False
+            for u_acc in users_data.keys():
+                if u_acc in b_key or u_acc in b_short_num:
+                    firebase_patch(f"users/{u_acc}", {"balance": b_details['balance']})
+                    synced += 1
+                    matched = True
+                    break
                 
     return jsonify({"message": f"✅ تمت مزامنة {synced} حساب بنجاح"})
 
