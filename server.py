@@ -11,7 +11,7 @@ app.secret_key = secrets.token_hex(32)
 app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE='Lax',
-    SESSION_COOKIE_SECURE=False 
+    SESSION_COOKIE_SECURE=False
 )
 
 # --- إعدادات Firebase ---
@@ -44,7 +44,6 @@ def parse_balance_safe(raw_value):
     return Decimal('0')
 
 def get_latest_trans_time(record):
-    """استخراج وقت آخر حركة من داخل سجل المستخدم لمقارنة الأحدث"""
     if not isinstance(record, dict):
         return ""
     trans = record.get('transactions', {})
@@ -55,11 +54,11 @@ def get_latest_trans_time(record):
         if isinstance(t, dict) and 'time' in t:
             times.append(str(t['time']))
     if times:
-        return max(times) # يعيد تاريخ آخر حركة
+        return max(times)
     return ""
 
 # ==========================================
-# 1. دوال Firebase REST API المحسنة
+# 1. دوال Firebase REST API
 # ==========================================
 
 def firebase_auth_signup_or_login(email, password):
@@ -67,10 +66,12 @@ def firebase_auth_signup_or_login(email, password):
     payload = {"email": email, "password": password, "returnSecureToken": True}
     try:
         r = requests.post(signup_url, json=payload, timeout=10)
-        if r.status_code == 200: return r.json().get("localId")
+        if r.status_code == 200:
+            return r.json().get("localId")
         signin_url = f"https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key={API_KEY}"
         r2 = requests.post(signin_url, json=payload, timeout=10)
-        if r2.status_code == 200: return r2.json().get("localId")
+        if r2.status_code == 200:
+            return r2.json().get("localId")
     except Exception:
         pass
     return f"manual_uid_{secrets.token_hex(4)}"
@@ -78,29 +79,35 @@ def firebase_auth_signup_or_login(email, password):
 def firebase_put(path, data):
     try:
         return requests.put(db_url(path), json=data, timeout=10).status_code == 200
-    except Exception: return False
+    except Exception:
+        return False
 
 def firebase_patch(path, data):
     try:
         return requests.patch(db_url(path), json=data, timeout=10).status_code == 200
-    except Exception: return False
+    except Exception:
+        return False
 
 def firebase_get(path):
     try:
         r = requests.get(db_url(path), timeout=10)
-        if r.status_code == 200: return r.json()
-    except Exception: pass
+        if r.status_code == 200:
+            return r.json()
+    except Exception:
+        pass
     return None
 
 def firebase_delete(path):
     try:
         return requests.delete(db_url(path), timeout=10).status_code == 200
-    except Exception: return False
+    except Exception:
+        return False
 
 def firebase_post(path, data):
     try:
         return requests.post(db_url(path), json=data, timeout=10).status_code == 200
-    except Exception: return False
+    except Exception:
+        return False
 
 def log_transaction(account, type_, amount, sender="admin"):
     trans_data = {
@@ -116,7 +123,7 @@ def create_user_rest(account, password, name, balance):
     email = f"{account}@bankak.app"
     firebase_uid = firebase_auth_signup_or_login(email, password)
     long_account_num, iban_num = generate_account_data(account)
-    
+
     data = {
         "name": name, "username": name, "full_name": name,
         "balance": float(balance), "password": password,
@@ -128,26 +135,193 @@ def create_user_rest(account, password, name, balance):
         "created_at": datetime.now().isoformat(),
         "created_by": "admin_panel"
     }
-    
+
     firebase_put(f"users/{account}", data)
     firebase_put(f"bankak/{account}", data)
     firebase_put(f"bankak/{long_account_num}", data)
-    
+
     log_transaction(account, "إنشاء حساب", balance, "system")
     return True
 
 # ==========================================
-# 2. واجهات API (Backend)
+# 2. مسارات التطبيق (API)
+# ==========================================
+
+@app.route('/api/check_internal_account.php', methods=['POST', 'GET'])
+def check_internal_account():
+    if request.method == 'POST':
+        data = request.get_json(silent=True) or {}
+        account = data.get('account_number') or data.get('shortAcc') or data.get('account')
+    else:
+        account = request.args.get('account_number') or request.args.get('shortAcc') or request.args.get('account')
+
+    if not account:
+        return jsonify({"success": False, "message": "رقم الحساب مطلوب"}), 400
+
+    account = str(account).strip()
+    user_data = firebase_get(f"users/{account}") or firebase_get(f"bankak/{account}")
+
+    if not user_data:
+        return jsonify({"success": False, "found": False, "message": "الحساب غير موجود"}), 404
+
+    response_data = {
+        "success": True,
+        "found": True,
+        "account_number": account,
+        "short_account": account,
+        "full_account": user_data.get("shortNum") or user_data.get("account_number") or user_data.get("full_account"),
+        "name": user_data.get("name") or user_data.get("full_name") or "غير معروف",
+        "type": user_data.get("type") or user_data.get("account_type") or "توفير",
+        "branch": user_data.get("branch") or user_data.get("account_branch") or "الخرطوم",
+        "balance": user_data.get("balance", 0)
+    }
+    return jsonify(response_data), 200
+
+@app.route('/api/login.php', methods=['POST'])
+def api_login():
+    data = request.json or {}
+    account = str(data.get('account', '')).strip()
+    password = str(data.get('password', '')).strip()
+
+    if not account or not password:
+        return jsonify({"success": False, "message": "بيانات ناقصة"}), 400
+
+    user = firebase_get(f"users/{account}") or firebase_get(f"bankak/{account}")
+
+    if not user:
+        return jsonify({"success": False, "message": "الحساب غير موجود"}), 404
+
+    if str(user.get('password')) != password:
+        return jsonify({"success": False, "message": "كلمة المرور خاطئة"}), 401
+
+    return jsonify({
+        "success": True,
+        "message": "تم تسجيل الدخول",
+        "user": {
+            "account": account,
+            "name": user.get('name'),
+            "balance": user.get('balance'),
+            "type": user.get('type', 'توفير'),
+            "branch": user.get('branch', 'الخرطوم'),
+            "full_account": user.get('shortNum')
+        }
+    }), 200
+
+@app.route('/api/fetch_balance.php', methods=['POST', 'GET'])
+def api_fetch_balance():
+    account = request.values.get('account') or request.values.get('account_number')
+    if not account:
+        return jsonify({"success": False, "message": "رقم الحساب مطلوب"}), 400
+
+    user = firebase_get(f"users/{account}") or firebase_get(f"bankak/{account}")
+    if not user:
+        return jsonify({"success": False, "message": "الحساب غير موجود"}), 404
+
+    return jsonify({
+        "success": True,
+        "balance": user.get('balance', 0),
+        "account": account,
+        "name": user.get('name')
+    }), 200
+
+@app.route('/api/update_balance_2.php', methods=['POST'])
+def api_update_balance():
+    data = request.json or {}
+    sender = str(data.get('sender', '')).strip()
+    receiver = str(data.get('receiver', '')).strip()
+    amount = parse_balance_safe(data.get('amount', 0))
+
+    if not sender or not receiver or amount <= 0:
+        return jsonify({"success": False, "message": "بيانات غير صالحة"}), 400
+
+    sender_data = firebase_get(f"users/{sender}") or firebase_get(f"bankak/{sender}")
+    receiver_data = firebase_get(f"users/{receiver}") or firebase_get(f"bankak/{receiver}")
+
+    if not sender_data or not receiver_data:
+        return jsonify({"success": False, "message": "أحد الحسابات غير موجود"}), 404
+
+    sender_balance = parse_balance_safe(sender_data.get('balance', 0))
+    if sender_balance < amount:
+        return jsonify({"success": False, "message": "الرصيد غير كافي"}), 400
+
+    new_sender_balance = sender_balance - amount
+    new_receiver_balance = parse_balance_safe(receiver_data.get('balance', 0)) + amount
+
+    firebase_patch(f"users/{sender}", {"balance": float(new_sender_balance)})
+    firebase_patch(f"bankak/{sender}", {"balance": float(new_sender_balance)})
+
+    firebase_patch(f"users/{receiver}", {"balance": float(new_receiver_balance)})
+    firebase_patch(f"bankak/{receiver}", {"balance": float(new_receiver_balance)})
+
+    log_transaction(sender, "تحويل صادر", amount, receiver)
+    log_transaction(receiver, "تحويل وارد", amount, sender)
+
+    return jsonify({
+        "success": True,
+        "message": "تم التحويل بنجاح",
+        "new_balance": float(new_sender_balance)
+    }), 200
+
+@app.route('/api/get_transactions1.php', methods=['POST', 'GET'])
+def api_get_transactions():
+    account = request.values.get('account')
+    if not account:
+        return jsonify({"success": False, "message": "رقم الحساب مطلوب"}), 400
+
+    trans_data = firebase_get(f"transactions/{account}") or {}
+    trans_list = []
+    for push_id, t in trans_data.items():
+        if isinstance(t, dict):
+            trans_list.append({
+                "type": t.get('type', 'غير معروف'),
+                "amount": t.get('amount', 0),
+                "sender": t.get('sender', ''),
+                "time": t.get('time', '')
+            })
+    trans_list.sort(key=lambda x: x.get('time', ''), reverse=True)
+    return jsonify({"success": True, "transactions": trans_list[:50]}), 200
+
+@app.route('/api/account_number.php', methods=['POST'])
+def api_account_number():
+    data = request.json or {}
+    short_acc = data.get('shortAcc')
+    full_acc = data.get('fullAcc')
+    name = data.get('name')
+    type_ = data.get('type')
+    branch = data.get('branch')
+
+    if not short_acc or not name:
+        return jsonify({"success": False, "message": "بيانات ناقصة"}), 400
+
+    data_to_save = {
+        "name": name,
+        "shortNum": full_acc,
+        "full_account": full_acc,
+        "account_number": full_acc,
+        "type": type_,
+        "branch": branch,
+        "balance": 0,
+        "password": "1234",
+        "status": "active",
+        "created_by": "app_admin"
+    }
+
+    firebase_put(f"users/{short_acc}", data_to_save)
+    firebase_put(f"bankak/{short_acc}", data_to_save)
+
+    return jsonify({"success": True, "message": "تم حفظ الحساب"}), 200
+
+# ==========================================
+# 3. واجهات لوحة التحكم
 # ==========================================
 
 @app.route('/api/users', methods=['GET'])
 def get_users():
     users_data = firebase_get("users") or {}
     bankak_data = firebase_get("bankak") or {}
-    
+
     merged_data = {}
-    
-    # 1. تحميل الحسابات الأصلية من مسار users
+
     for acc, details in users_data.items():
         if isinstance(details, dict):
             merged_data[acc] = {
@@ -156,61 +330,54 @@ def get_users():
                 "password": details.get('password', ''),
                 "status": details.get('status', 'active'),
                 "balance": parse_balance_safe(details.get('balance', 0)),
-                "latest_trans_time": get_latest_trans_time(details), # وقت آخر حركة في users
+                "latest_trans_time": get_latest_trans_time(details),
                 "source": ["users"],
                 "created_by": details.get('created_by', 'unknown')
             }
 
-    # 2. معالجة مسار bankak ومطابقة الحسابات بذكاء
     for b_key, b_details in bankak_data.items():
         if not isinstance(b_details, dict):
             continue
-            
+
         b_short_num = str(b_details.get('shortNum', ''))
         b_account = str(b_details.get('account', ''))
         b_acc_num = str(b_details.get('account_number', ''))
         b_iban = str(b_details.get('iban', ''))
-        
+
         matched_acc = None
-        
-        # البحث عن الحساب المطابق
+
         if b_key in merged_data:
             matched_acc = b_key
         else:
             for u_acc in merged_data.keys():
-                if (u_acc in b_key or 
-                    u_acc in b_short_num or 
-                    u_acc in b_account or 
+                if (u_acc in b_key or
+                    u_acc in b_short_num or
+                    u_acc in b_account or
                     u_acc in b_acc_num or
                     u_acc in b_iban):
                     matched_acc = u_acc
                     break
-        
+
         if matched_acc:
-            # الحساب موجود في المسارين.. نقارن وقت آخر حركة لمعرفة أيهما أحدث
             bankak_balance = parse_balance_safe(b_details.get('balance', 0))
             bankak_trans_time = get_latest_trans_time(b_details)
             users_trans_time = merged_data[matched_acc]['latest_trans_time']
-            
+
             if bankak_trans_time > users_trans_time:
-                # الحركة الأخيرة كانت في bankak (قام بإرسال أموال) -> نعتمد رصيد bankak
                 merged_data[matched_acc]['balance'] = bankak_balance
                 merged_data[matched_acc]['latest_trans_time'] = bankak_trans_time
             elif users_trans_time > bankak_trans_time:
-                # الحركة الأخيرة كانت في users (قام باستلام أموال) -> نعتمد رصيد users
-                pass 
+                pass
             else:
-                # لا توجد حركات أو الوقت متساوي، نستخدم رصيد bankak للتحديثات المباشرة
                 if bankak_balance != merged_data[matched_acc]['balance']:
                     merged_data[matched_acc]['balance'] = bankak_balance
-            
+
             if "bankak" not in merged_data[matched_acc]['source']:
                 merged_data[matched_acc]['source'].append("bankak")
-                
+
             if merged_data[matched_acc]['name'] == 'غير معروف' and b_details.get('name'):
                 merged_data[matched_acc]['name'] = b_details.get('name')
         else:
-            # حساب جديد تماماً لم يتم إنشاؤه من اللوحة (أنشأه التطبيق)
             display_key = b_acc_num if b_acc_num else (b_short_num if b_short_num else b_key)
             if display_key not in merged_data:
                 merged_data[display_key] = {
@@ -227,7 +394,6 @@ def get_users():
     user_list = []
     for acc, data in merged_data.items():
         formatted_balance = format(data['balance'], 'f')
-        
         user_list.append({
             "account": acc,
             "name": data['name'],
@@ -269,14 +435,14 @@ def add_user():
         name = str(data.get('name', '')).strip()
         pin = str(data.get('pin', '')).strip()
         balance = float(data.get('balance', 0))
-        
+
         if not account or not name or not pin:
             return jsonify({"message": "❌ جميع الحقول مطلوبة"}), 400
         if len(account) != 7 or not account.isdigit():
             return jsonify({"message": "❌ رقم الحساب يجب أن يكون 7 أرقام"}), 400
         if balance < 0:
             return jsonify({"message": "❌ الرصيد لا يمكن أن يكون سالباً"}), 400
-        
+
         if create_user_rest(account, pin, name, balance):
             return jsonify({"message": f"✅ تم إنشاء الحساب {account} بنجاح"})
         return jsonify({"message": "❌ فشل حفظ البيانات في Firebase"}), 500
@@ -289,16 +455,16 @@ def charge():
         data = request.json or {}
         account = str(data.get('account', '')).strip()
         amount = float(data.get('amount', 0))
-        
+
         if not account or amount <= 0:
             return jsonify({"message": "❌ بيانات غير صالحة"}), 400
-        
+
         current = firebase_get(f"users/{account}/balance") or 0
         new_balance = float(current) + amount
-        
+
         firebase_patch(f"users/{account}", {"balance": new_balance})
         firebase_patch(f"bankak/{account}", {"balance": new_balance})
-        
+
         log_transaction(account, "شحن رصيد", amount, "admin")
         return jsonify({"message": f"✅ تم شحن {amount} ج.س للحساب {account}. الرصيد: {new_balance}"})
     except Exception as e:
@@ -346,7 +512,7 @@ def broadcast_notification():
         message = data.get('message', '').strip()
         if not title or not message:
             return jsonify({"message": "❌ العنوان والنص مطلوبان"}), 400
-        
+
         users = firebase_get("users") or {}
         notif = {"title": title, "message": message, "time": datetime.now().strftime("%Y-%m-%d %H:%M")}
         count = 0
@@ -359,11 +525,10 @@ def broadcast_notification():
 
 @app.route('/api/sync_balances', methods=['POST'])
 def sync_balances():
-    # هذه الدالة تبقى للطوارئ، لكن لوحة التحكم الآن تقرأ الأحدث تلقائياً
     bankak_data = firebase_get("bankak") or {}
     users_data = firebase_get("users") or {}
     synced = 0
-    
+
     for b_key, b_details in bankak_data.items():
         if isinstance(b_details, dict) and 'balance' in b_details:
             b_short_num = str(b_details.get('shortNum', ''))
@@ -372,11 +537,11 @@ def sync_balances():
                     firebase_patch(f"users/{u_acc}", {"balance": b_details['balance']})
                     synced += 1
                     break
-                
+
     return jsonify({"message": f"✅ تمت مزامنة {synced} حساب بنجاح"})
 
 # ==========================================
-# 3. واجهة لوحة التحكم (Frontend)
+# 4. واجهة لوحة التحكم (Frontend)
 # ==========================================
 
 CSS = """
@@ -673,13 +838,13 @@ DASHBOARD_TEMPLATE = """
         async function fetchUsers() {
             const tbody = document.querySelector('#accountsBody');
             tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--muted);">جاري تحميل البيانات...</td></tr>';
-            
+
             try {
                 const response = await fetch('/api/users');
                 if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
                 const data = await response.json();
                 if (data.error) throw new Error(data.error);
-                
+
                 state.accounts = (data.users || []).map(u => ({
                     id: u.account,
                     name: u.name,
@@ -688,7 +853,7 @@ DASHBOARD_TEMPLATE = """
                     status: u.status || 'active',
                     tag: 'Bankak User'
                 }));
-                
+
                 renderAll();
             } catch (error) {
                 console.error("خطأ في جلب البيانات:", error);
@@ -807,14 +972,14 @@ DASHBOARD_TEMPLATE = """
                 row.append(makeCell(account.name));
                 row.append(makeCell(account.password));
                 row.append(makeCell(formatBalance(account.balance), 'balance'));
-                
+
                 const statusCell = document.createElement('td');
                 const status = document.createElement('span');
                 status.className = `status ${account.status}`;
                 status.textContent = account.status === 'active' ? 'نشط' : 'محظور';
                 statusCell.append(status);
                 row.append(statusCell);
-                
+
                 const actionCell = document.createElement('td');
                 actionCell.style.display = 'flex';
                 actionCell.style.gap = '6px';
@@ -887,12 +1052,12 @@ DASHBOARD_TEMPLATE = """
             const account = $('#accountInput').value.trim();
             const amount = Number($('#amountInput').value);
             const pin = $('#pinInput').value.trim();
-            
+
             if (!name || !account || !pin) {
                 setFeedback('addFeedback', 'أكمل جميع الحقول المطلوبة.', true);
                 return;
             }
-            
+
             try {
                 const res = await fetch('/api/add_user', {
                     method: 'POST',
@@ -900,7 +1065,7 @@ DASHBOARD_TEMPLATE = """
                     body: JSON.stringify({name, account, pin, balance: amount})
                 });
                 const data = await res.json();
-                
+
                 if (res.ok) {
                     setFeedback('addFeedback', data.message);
                     showToast(data.message);
@@ -921,12 +1086,12 @@ DASHBOARD_TEMPLATE = """
             event.preventDefault();
             const account = $('#chargeAccountInput').value.trim();
             const amount = Number($('#chargeAmountInput').value);
-            
+
             if (!account || !amount) {
                 setFeedback('chargeFeedback', 'أكمل جميع الحقول المطلوبة.', true);
                 return;
             }
-            
+
             try {
                 const res = await fetch('/api/charge', {
                     method: 'POST',
@@ -934,7 +1099,7 @@ DASHBOARD_TEMPLATE = """
                     body: JSON.stringify({account, amount})
                 });
                 const data = await res.json();
-                
+
                 if (res.ok) {
                     setFeedback('chargeFeedback', data.message);
                     showToast(data.message);
@@ -955,12 +1120,12 @@ DASHBOARD_TEMPLATE = """
             event.preventDefault();
             const title = $('#notifyTitleInput').value.trim();
             const message = $('#notifyMsgInput').value.trim();
-            
+
             if (!title || !message) {
                 setFeedback('notifyFeedback', 'أكمل الحقول المطلوبة.', true);
                 return;
             }
-            
+
             try {
                 const res = await fetch('/api/broadcast_notification', {
                     method: 'POST',
@@ -968,7 +1133,7 @@ DASHBOARD_TEMPLATE = """
                     body: JSON.stringify({title, message})
                 });
                 const data = await res.json();
-                
+
                 if (res.ok) {
                     setFeedback('notifyFeedback', data.message);
                     showToast(data.message);
@@ -989,7 +1154,7 @@ DASHBOARD_TEMPLATE = """
                 const accountId = blockBtn.dataset.blockId;
                 const isActive = blockBtn.dataset.status === 'active';
                 const endpoint = isActive ? '/api/block_user' : '/api/unblock_user';
-                
+
                 try {
                     const res = await fetch(endpoint, {
                         method: 'POST',
@@ -1005,7 +1170,7 @@ DASHBOARD_TEMPLATE = """
                 }
                 return;
             }
-            
+
             const deleteBtn = event.target.closest('[data-delete-id]');
             if (deleteBtn) {
                 const account = state.accounts.find((item) => item.id === deleteBtn.dataset.deleteId);
@@ -1026,7 +1191,7 @@ DASHBOARD_TEMPLATE = """
         $('#dialogConfirm').addEventListener('click', async () => {
             const account = state.accounts.find((item) => item.id === state.pendingDelete);
             if (!account) return closeDialog();
-            
+
             try {
                 const res = await fetch('/api/delete_user', {
                     method: 'POST',
@@ -1034,7 +1199,7 @@ DASHBOARD_TEMPLATE = """
                     body: JSON.stringify({account: state.pendingDelete})
                 });
                 const data = await res.json();
-                
+
                 closeDialog();
                 showToast(data.message);
                 addLog(`تم حذف ${account.name}`, 'delete');
@@ -1081,7 +1246,6 @@ DASHBOARD_TEMPLATE = """
             starfield.append(star);
         }
 
-        // بدء جلب البيانات مع تحديث تلقائي كل 10 ثوانٍ
         fetchUsers();
         fetchTransactions();
         setInterval(() => {
