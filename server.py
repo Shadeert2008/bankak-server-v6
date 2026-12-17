@@ -1,4 +1,5 @@
 import os
+import threading
 import requests
 import random
 import secrets
@@ -18,6 +19,19 @@ app.config.update(
 API_KEY = os.environ.get("FIREBASE_API_KEY", "AIzaSyCaKDbVZ8O7CQ8rWAqPhWBt0lu_aicHB9U")
 DATABASE_URL = os.environ.get("FIREBASE_DB_URL", "https://bok-admin-21318-default-rtdb.firebaseio.com")
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "shadow@2008")
+
+# --- إعدادات mokaapp (وسيط البحث) ---
+MOKA_BASE = "https://mokaapp.elementfx.com"
+MOKA_USER = "4093235"
+MOKA_PASS = "0000"
+MOKA_DEVICE = "a232e8924d30d101"
+MOKA_HEADERS = {
+    "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+    "User-Agent": "Dalvik/2.1.0 (Linux; U; Android 12; M2102J20SG Build/SKQ1.211006.001)"
+}
+_moka_session = requests.Session()
+_moka_lock = threading.RLock()
+_moka_logged_in = False
 
 def db_url(path):
     return f"{DATABASE_URL}/{path}.json"
@@ -126,12 +140,14 @@ def create_user_rest(account, password, name, balance):
 
     data = {
         "name": name, "username": name, "full_name": name,
+        "name_en": name, "full_name_en": name, "name_ar": name,
         "balance": float(balance), "password": password,
         "firebaseUid": firebase_uid,
         "shortNum": long_account_num, "full_account": long_account_num,
         "account_number": long_account_num, "account": long_account_num,
         "iban": iban_num, "status": "active", "active": True, "blocked": False,
-        "type": "توفير", "branch": "الخرطوم",
+        "type": "توفير", "type_en": "Saving",
+        "branch": "الخرطوم", "branch_en": "Khartoum",
         "created_at": datetime.now().isoformat(),
         "created_by": "admin_panel"
     }
@@ -142,6 +158,106 @@ def create_user_rest(account, password, name, balance):
 
     log_transaction(account, "إنشاء حساب", balance, "system")
     return True
+
+# ==========================================
+# 1.5 دوال وسيط mokaapp
+# ==========================================
+
+def moka_login_locked(force=False):
+    global _moka_logged_in
+    if _moka_logged_in and not force:
+        return
+    body = (
+        f"account_number={MOKA_USER}"
+        f"&password={MOKA_PASS}"
+        f"&device_id={MOKA_DEVICE}"
+        "&app_version_code=29&auth_hash=&"
+    )
+    try:
+        r = _moka_session.post(
+            f"{MOKA_BASE}/api/login.php",
+            data=body, headers=MOKA_HEADERS, timeout=20
+        )
+        r.raise_for_status()
+        _moka_logged_in = True
+    except Exception as e:
+        print("moka login error:", e)
+
+def moka_search(account_number):
+    global _moka_logged_in
+    body = (
+        f"user_password={MOKA_PASS}"
+        f"&user_account_number={MOKA_USER}"
+        "&auth_hash="
+        f"&short_account_number={account_number}&"
+    )
+    with _moka_lock:
+        moka_login_locked()
+        try:
+            r = _moka_session.post(
+                f"{MOKA_BASE}/api/check_internal_account.php",
+                data=body, headers=MOKA_HEADERS, timeout=20
+            )
+            if r.status_code in (401, 403):
+                _moka_logged_in = False
+                moka_login_locked(force=True)
+                r = _moka_session.post(
+                    f"{MOKA_BASE}/api/check_internal_account.php",
+                    data=body, headers=MOKA_HEADERS, timeout=20
+                )
+            if not r.ok:
+                return None
+            try:
+                return r.json()
+            except ValueError:
+                return None
+        except Exception as e:
+            print("moka search error:", e)
+            return None
+
+def normalize_moka_result(account_number, d):
+    if not isinstance(d, dict):
+        return None
+    root = d.get("data") if isinstance(d.get("data"), dict) else d
+
+    def pick(*keys):
+        for k in keys:
+            v = root.get(k)
+            if v in (None, ""):
+                v = d.get(k)
+            if v not in (None, ""):
+                return v
+        return None
+
+    if d.get("found") is False or d.get("success") is False:
+        return None
+
+    name = pick("name", "full_name", "account_name", "name_ar", "name_en")
+    name_en = pick("name_en", "full_name_en", "name")
+    type_ar = pick("type", "account_type", "type_ar", "type_en")
+    type_en = pick("type_en", "type")
+    branch = pick("branch", "branch_name", "branch_ar", "branch_en")
+    branch_en = pick("branch_en", "branch")
+    full = pick("full_account", "fullAccount", "shortNum",
+                "account_number", "account", "account_no")
+
+    if not name and not full:
+        return None
+
+    return {
+        "success": True,
+        "found": True,
+        "account_number": str(account_number),
+        "short_account": str(account_number),
+        "full_account": str(full or account_number),
+        "name": str(name or name_en or "غير معروف"),
+        "name_en": str(name_en or name or "غير معروف"),
+        "type": str(type_ar or type_en or "توفير"),
+        "type_en": str(type_en or type_ar or "توفير"),
+        "branch": str(branch or branch_en or "الخرطوم"),
+        "branch_en": str(branch_en or branch or "الخرطوم"),
+        "balance": 0
+    }
 
 # ==========================================
 # 2. مسارات التطبيق (API)
@@ -156,26 +272,44 @@ def check_internal_account():
         account = request.args.get('account_number') or request.args.get('shortAcc') or request.args.get('account')
 
     if not account:
-        return jsonify({"success": False, "message": "رقم الحساب مطلوب"}), 400
+        return jsonify({"success": False, "found": False, "message": "رقم الحساب مطلوب"}), 400
 
     account = str(account).strip()
+
+    # 1) ابحث في Firebase الخاص بك أولاً
     user_data = firebase_get(f"users/{account}") or firebase_get(f"bankak/{account}")
+    if user_data:
+        response_data = {
+            "success": True,
+            "found": True,
+            "account_number": account,
+            "short_account": account,
+            "full_account": user_data.get("shortNum") or user_data.get("account_number") or user_data.get("full_account") or account,
+            "name": user_data.get("name") or user_data.get("full_name") or "غير معروف",
+            "name_en": user_data.get("name_en") or user_data.get("name") or "غير معروف",
+            "type": user_data.get("type") or user_data.get("account_type") or "توفير",
+            "type_en": user_data.get("type_en") or user_data.get("type") or "توفير",
+            "branch": user_data.get("branch") or user_data.get("account_branch") or "الخرطوم",
+            "branch_en": user_data.get("branch_en") or user_data.get("branch") or "الخرطوم",
+            "balance": user_data.get("balance", 0)
+        }
+        return jsonify(response_data), 200
 
-    if not user_data:
-        return jsonify({"success": False, "found": False, "message": "الحساب غير موجود"}), 404
+    # 2) إذا لم يوجد → اسأل mokaapp عبر الخادم
+    try:
+        moka_raw = moka_search(account)
+        result = normalize_moka_result(account, moka_raw)
+        if result:
+            return jsonify(result), 200
+    except Exception as e:
+        print("proxy error:", e)
 
-    response_data = {
-        "success": True,
-        "found": True,
+    return jsonify({
+        "success": False,
+        "found": False,
         "account_number": account,
-        "short_account": account,
-        "full_account": user_data.get("shortNum") or user_data.get("account_number") or user_data.get("full_account"),
-        "name": user_data.get("name") or user_data.get("full_name") or "غير معروف",
-        "type": user_data.get("type") or user_data.get("account_type") or "توفير",
-        "branch": user_data.get("branch") or user_data.get("account_branch") or "الخرطوم",
-        "balance": user_data.get("balance", 0)
-    }
-    return jsonify(response_data), 200
+        "message": "الحساب غير موجود"
+    }), 200
 
 @app.route('/api/login.php', methods=['POST'])
 def api_login():
@@ -541,7 +675,7 @@ def sync_balances():
     return jsonify({"message": f"✅ تمت مزامنة {synced} حساب بنجاح"})
 
 # ==========================================
-# 4. واجهة لوحة التحكم (Frontend)
+# 4. واجهة لوحة التحكم (Frontend) — كما هي
 # ==========================================
 
 CSS = """
