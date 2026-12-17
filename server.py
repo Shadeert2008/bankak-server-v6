@@ -20,7 +20,7 @@ API_KEY = os.environ.get("FIREBASE_API_KEY", "AIzaSyCaKDbVZ8O7CQ8rWAqPhWBt0lu_ai
 DATABASE_URL = os.environ.get("FIREBASE_DB_URL", "https://bok-admin-21318-default-rtdb.firebaseio.com")
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "shadow@2008")
 
-# --- إعدادات mokaapp (وسيط البحث) ---
+# --- إعدادات mokaapp (وسيط البحث والاستيراد) ---
 MOKA_BASE = "https://mokaapp.elementfx.com"
 MOKA_USER = "4093235"
 MOKA_PASS = "0000"
@@ -309,6 +309,54 @@ def check_internal_account():
         "found": False,
         "account_number": account,
         "message": "الحساب غير موجود"
+    }), 200
+
+@app.route('/api/import_account', methods=['POST'])
+def import_account():
+    data = request.json or {}
+    account = str(data.get('account_number', '')).strip()
+    if not account:
+        return jsonify({"success": False, "message": "أدخل رقم الحساب"}), 400
+
+    # جلب من mokaapp
+    moka_raw = moka_search(account)
+    result = normalize_moka_result(account, moka_raw)
+    if not result:
+        return jsonify({"success": False, "message": "الحساب غير موجود في mokaapp"}), 404
+
+    # كتابته في Firebase الخاص بك
+    long_num, iban = generate_account_data(account)
+    firebase_data = {
+        "name": result["name"],
+        "name_en": result["name_en"],
+        "full_name": result["name"],
+        "full_name_en": result["name_en"],
+        "type": result["type"],
+        "type_en": result["type_en"],
+        "branch": result["branch"],
+        "branch_en": result["branch_en"],
+        "shortNum": result["full_account"],
+        "full_account": result["full_account"],
+        "account_number": result["full_account"],
+        "account": result["full_account"],
+        "iban": iban,
+        "balance": 0,
+        "password": "1234",
+        "status": "active",
+        "active": True,
+        "blocked": False,
+        "created_by": "moka_import",
+        "created_at": datetime.now().isoformat()
+    }
+    firebase_put(f"users/{account}", firebase_data)
+    firebase_put(f"bankak/{account}", firebase_data)
+    log_transaction(account, "استيراد من mokaapp", 0, "admin")
+
+    return jsonify({
+        "success": True,
+        "message": f"✅ تم استيراد الحساب {account} من mokaapp إلى Firebase",
+        "account": account,
+        "name": result["name"]
     }), 200
 
 @app.route('/api/login.php', methods=['POST'])
@@ -675,7 +723,7 @@ def sync_balances():
     return jsonify({"message": f"✅ تمت مزامنة {synced} حساب بنجاح"})
 
 # ==========================================
-# 4. واجهة لوحة التحكم (Frontend) — كما هي
+# 4. واجهة لوحة التحكم (Frontend)
 # ==========================================
 
 CSS = """
@@ -728,7 +776,7 @@ button { cursor:pointer; }
 .stats-grid { display:grid; grid-template-columns:repeat(4,1fr); gap:14px; margin-bottom:18px; }.stat-card,.panel { border:1px solid var(--line); background:linear-gradient(135deg,rgba(33,27,60,.76),rgba(17,14,36,.73)); box-shadow:var(--shadow); backdrop-filter:blur(13px); }.stat-card { min-height:128px; padding:16px 18px; border-radius:9px; position:relative; overflow:hidden; }.stat-card:after { content:""; position:absolute; left:-25%; bottom:-70%; width:160%; height:120%; background:radial-gradient(ellipse,rgba(167,139,250,.1),transparent 67%); pointer-events:none; }.stat-primary { border-color:rgba(167,139,250,.44); }.stat-top,.stat-foot { display:flex; align-items:center; justify-content:space-between; }.stat-label { color:var(--muted); font-size:10px; }.stat-symbol { color:var(--purple); font-size:18px; }.stat-card strong { display:block; font:600 28px 'Space Grotesk',sans-serif; margin:12px 0 9px; letter-spacing:-.04em; }.stat-foot { color:var(--faint); font-size:9px; }.trend-up { color:var(--green); }.trend-neutral { color:var(--cyan); }.status-mini { color:var(--green); display:flex; align-items:center; gap:5px; }.status-mini i { width:5px; height:5px; background:var(--green); border-radius:50%; display:block; }
 .workspace-grid { display:grid; grid-template-columns:repeat(auto-fit, minmax(280px, 1fr)); gap:14px; align-items:start; }.panel { border-radius:9px; }.form-panel { padding:21px 20px; min-height:370px; }.panel-heading,.accounts-heading { display:flex; justify-content:space-between; align-items:flex-start; }.panel-heading h2,.accounts-heading h2 { margin:6px 0 0; font-size:17px; letter-spacing:-.03em; }.heading-icon { color:var(--purple-bright); font-size:20px; }.heading-icon.coral { color:var(--coral); }.panel-description { color:var(--muted); font-size:10px; margin:11px 0 20px; }.form-panel form { display:flex; flex-direction:column; gap:13px; }.form-panel label { display:flex; flex-direction:column; gap:6px; color:var(--muted); font-size:10px; }.field-row { display:grid; grid-template-columns:1.2fr .8fr; gap:10px; }.form-panel input, .form-panel textarea,.search-box input,.table-tools select { width:100%; border:1px solid rgba(167,139,250,.2); border-radius:5px; outline:none; background:rgba(7,6,18,.46); color:var(--text); padding:10px 11px; font-size:11px; transition:border-color .2s,box-shadow .2s; font-family:inherit; }.form-panel textarea { resize:vertical; min-height:60px; }.form-panel input::placeholder,.form-panel textarea::placeholder,.search-box input::placeholder { color:#5d5873; }.form-panel input:focus,.form-panel textarea:focus,.search-box input:focus,.table-tools select:focus { border-color:var(--purple); box-shadow:0 0 0 3px rgba(167,139,250,.1); }.form-note { color:#88829f; font-size:9px; padding:2px 0; }.form-note span { color:var(--cyan); margin-left:4px; }.form-btn { width:100%; margin-top:2px; padding:11px 13px; font-size:10px; }.form-btn.coral { color:#fff5f7; background:linear-gradient(110deg,#fb7185,#fda4af); box-shadow:0 10px 26px rgba(251,113,133,.1); }.form-feedback { min-height:17px; color:var(--green); font-size:10px; }.form-feedback.error { color:var(--coral); }.charge-meter { margin:0 0 1px; }.meter-label { display:flex; justify-content:space-between; color:var(--faint); font:8px 'Space Grotesk',sans-serif; letter-spacing:.1em; }.meter-label b { color:var(--green); font-weight:500; }.meter-track { height:3px; background:rgba(110,231,183,.1); border-radius:4px; margin-top:7px; overflow:hidden; }.meter-track i { display:block; height:100%; width:77%; border-radius:4px; background:linear-gradient(90deg,var(--green),var(--cyan)); box-shadow:0 0 10px var(--green); animation:meter 3s ease-in-out infinite alternate; }@keyframes meter{from{width:62%}to{width:88%}}
 .activity-panel { min-height:370px; padding:21px 20px; }.clear-link { border:0; padding:0; color:var(--faint); background:transparent; font-size:9px; }.clear-link:hover { color:var(--coral); }.activity-list { margin-top:21px; display:flex; flex-direction:column; max-height:275px; overflow:auto; padding-left:4px; }.activity-item { display:grid; grid-template-columns:27px 1fr auto; gap:9px; padding:0 0 16px; position:relative; }.activity-item:not(:last-child):after { content:""; position:absolute; width:1px; height:calc(100% - 25px); right:13px; top:25px; background:rgba(167,139,250,.2); }.activity-icon { width:27px; height:27px; border-radius:50%; display:grid; place-items:center; font-size:11px; color:var(--purple-bright); background:rgba(167,139,250,.13); border:1px solid rgba(167,139,250,.2); z-index:1; }.activity-icon.coral { color:var(--coral); background:rgba(251,113,133,.1); border-color:rgba(251,113,133,.2); }.activity-item strong,.activity-item small { display:block; }.activity-item strong { font-size:10px; font-weight:600; padding-top:1px; }.activity-item small { color:var(--muted); font-size:9px; margin-top:3px; }.activity-time { color:var(--faint); font:8px 'Space Grotesk',sans-serif; white-space:nowrap; padding-top:4px; }.activity-empty { text-align:center; color:var(--faint); font-size:10px; padding:74px 0; }
-.accounts-panel { margin-top:14px; padding:23px 20px 13px; }.accounts-heading { align-items:center; margin-bottom:20px; }.accounts-heading h2 { font-size:20px; }.accounts-heading p { color:var(--muted); margin:5px 0 0; font-size:10px; }.table-tools { display:flex; align-items:center; gap:9px; }.search-box { position:relative; width:205px; }.search-box span { position:absolute; right:10px; top:6px; color:var(--purple); font-size:18px; z-index:1; }.search-box input { padding-right:30px; }.table-tools select { width:120px; color:var(--muted); appearance:none; }.table-wrap { width:100%; overflow-x:auto; }.table-wrap table { width:100%; min-width:660px; border-collapse:collapse; }.table-wrap th { color:var(--faint); font-size:9px; font-weight:500; text-align:right; padding:0 12px 12px; border-bottom:1px solid rgba(196,181,253,.13); }.table-wrap td { padding:14px 12px; color:var(--muted); font-size:10px; border-bottom:1px solid rgba(196,181,253,.08); }.table-wrap tbody tr { transition:background .18s; }.table-wrap tbody tr:hover { background:rgba(167,139,250,.06); }.table-wrap td:first-child { color:var(--purple-bright); font:600 11px 'Space Grotesk',sans-serif; }.table-wrap td:nth-child(2) { color:var(--text); font-weight:600; }.tag { display:inline-flex; padding:4px 8px; color:var(--cyan); background:rgba(103,232,249,.08); border:1px solid rgba(103,232,249,.14); border-radius:4px; font-size:8px; }.balance { color:var(--text); font:600 11px 'Space Grotesk',sans-serif; }.status { display:inline-flex; gap:6px; align-items:center; font-size:9px; }.status:before { content:""; width:5px; height:5px; border-radius:50%; background:var(--green); box-shadow:0 0 8px var(--green); }.status.active { color:var(--green); }.status.blocked:before { background:var(--coral); box-shadow:0 0 8px var(--coral); }.status.blocked { color:var(--coral); }.row-delete { color:#827b98; border:0; background:transparent; font-size:16px; padding:3px 7px; border-radius:4px; }.row-delete:hover { color:var(--coral); background:rgba(251,113,133,.1); }.row-action { border:0; background:transparent; font-size:14px; padding:3px 7px; border-radius:4px; cursor:pointer; }.row-action:hover { background:rgba(255,255,255,.1); }.empty-state { text-align:center; padding:45px 10px; color:var(--faint); }.empty-state div { font-size:28px; color:var(--purple); }.empty-state strong,.empty-state span { display:block; }.empty-state strong { color:var(--muted); margin-top:6px; font-size:12px; }.empty-state span { font-size:10px; margin-top:2px; }.table-footer { display:flex; justify-content:space-between; color:var(--faint); font-size:9px; padding-top:13px; }.safe-badge { display:flex; align-items:center; gap:5px; }.safe-badge i { display:grid; place-items:center; width:14px; height:14px; border-radius:50%; color:#0d2b23; background:var(--green); font-style:normal; font-size:9px; }.page-footer { display:flex; justify-content:space-between; color:#625d77; font:8px 'Space Grotesk',sans-serif; letter-spacing:.06em; padding:24px 3px 0; }
+.accounts-panel { margin-top:14px; padding:23px 20px 13px; }.accounts-heading { align-items:center; margin-bottom:20px; }.accounts-heading h2 { font-size:20px; }.accounts-heading p { color:var(--muted); margin:5px 0 0; font-size:10px; }.table-tools { display:flex; align-items:center; gap:9px; flex-wrap:wrap; }.search-box { position:relative; width:205px; }.search-box span { position:absolute; right:10px; top:6px; color:var(--purple); font-size:18px; z-index:1; }.search-box input { padding-right:30px; }.table-tools select { width:120px; color:var(--muted); appearance:none; }.table-wrap { width:100%; overflow-x:auto; }.table-wrap table { width:100%; min-width:660px; border-collapse:collapse; }.table-wrap th { color:var(--faint); font-size:9px; font-weight:500; text-align:right; padding:0 12px 12px; border-bottom:1px solid rgba(196,181,253,.13); }.table-wrap td { padding:14px 12px; color:var(--muted); font-size:10px; border-bottom:1px solid rgba(196,181,253,.08); }.table-wrap tbody tr { transition:background .18s; }.table-wrap tbody tr:hover { background:rgba(167,139,250,.06); }.table-wrap td:first-child { color:var(--purple-bright); font:600 11px 'Space Grotesk',sans-serif; }.table-wrap td:nth-child(2) { color:var(--text); font-weight:600; }.tag { display:inline-flex; padding:4px 8px; color:var(--cyan); background:rgba(103,232,249,.08); border:1px solid rgba(103,232,249,.14); border-radius:4px; font-size:8px; }.balance { color:var(--text); font:600 11px 'Space Grotesk',sans-serif; }.status { display:inline-flex; gap:6px; align-items:center; font-size:9px; }.status:before { content:""; width:5px; height:5px; border-radius:50%; background:var(--green); box-shadow:0 0 8px var(--green); }.status.active { color:var(--green); }.status.blocked:before { background:var(--coral); box-shadow:0 0 8px var(--coral); }.status.blocked { color:var(--coral); }.row-delete { color:#827b98; border:0; background:transparent; font-size:16px; padding:3px 7px; border-radius:4px; }.row-delete:hover { color:var(--coral); background:rgba(251,113,133,.1); }.row-action { border:0; background:transparent; font-size:14px; padding:3px 7px; border-radius:4px; cursor:pointer; }.row-action:hover { background:rgba(255,255,255,.1); }.empty-state { text-align:center; padding:45px 10px; color:var(--faint); }.empty-state div { font-size:28px; color:var(--purple); }.empty-state strong,.empty-state span { display:block; }.empty-state strong { color:var(--muted); margin-top:6px; font-size:12px; }.empty-state span { font-size:10px; margin-top:2px; }.table-footer { display:flex; justify-content:space-between; color:var(--faint); font-size:9px; padding-top:13px; }.safe-badge { display:flex; align-items:center; gap:5px; }.safe-badge i { display:grid; place-items:center; width:14px; height:14px; border-radius:50%; color:#0d2b23; background:var(--green); font-style:normal; font-size:9px; }.page-footer { display:flex; justify-content:space-between; color:#625d77; font:8px 'Space Grotesk',sans-serif; letter-spacing:.06em; padding:24px 3px 0; }
 .confirm-dialog { width:min(390px,calc(100vw - 30px)); border:1px solid rgba(251,113,133,.38); border-radius:12px; color:var(--text); background:#17132b; box-shadow:0 30px 100px #05040e; padding:30px; text-align:center; position:relative; overflow:hidden; }.confirm-dialog::backdrop { background:rgba(5,4,14,.72); backdrop-filter:blur(4px); }.dialog-glow { position:absolute; width:180px; height:180px; top:-110px; left:50%; transform:translateX(-50%); border-radius:50%; background:rgba(251,113,133,.2); filter:blur(20px); }.dialog-close { position:absolute; top:10px; left:12px; border:0; background:transparent; color:var(--faint); font-size:22px; }.dialog-icon { display:grid; place-items:center; margin:0 auto 15px; width:42px; height:42px; border:1px solid rgba(251,113,133,.42); border-radius:50%; color:var(--coral); font:bold 20px 'Space Grotesk'; }.confirm-dialog h2 { margin:8px 0; font-size:18px; }.confirm-dialog p { color:var(--muted); font-size:11px; }.dialog-actions { display:flex; gap:9px; margin-top:24px; }.dialog-actions button { flex:1; padding:10px; border-radius:5px; font-size:10px; }.secondary-btn { color:var(--muted); background:transparent; border:1px solid var(--line-strong); }.danger-btn { color:#fff; background:var(--coral); border:1px solid var(--coral); }.toast-region { position:fixed; bottom:22px; left:22px; z-index:50; display:flex; flex-direction:column; gap:8px; }.toast { min-width:240px; max-width:340px; padding:12px 14px; border:1px solid rgba(110,231,183,.34); border-radius:7px; color:var(--text); background:rgba(20,28,39,.93); box-shadow:0 12px 35px rgba(0,0,0,.3); font-size:10px; animation:toast-in .3s ease both; }.toast.error { border-color:rgba(251,113,133,.5); }.toast.fade { animation:toast-out .35s ease both; }@keyframes toast-in{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}@keyframes toast-out{to{opacity:0;transform:translateY(8px)}}
 body.reduced-effects *,body.reduced-effects *:before,body.reduced-effects *:after { animation-duration:.001ms !important; animation-iteration-count:1 !important; scroll-behavior:auto !important; }.motion-toggle[aria-pressed="true"] { color:var(--muted); }
 @media (max-width:1120px) { .sidebar { width:210px; flex-basis:210px; }.main-content { width:calc(100% - 210px); padding-left:28px; padding-right:28px; }.stats-grid { grid-template-columns:repeat(2,1fr); }.activity-list { display:grid; grid-template-columns:repeat(2,1fr); gap:12px 28px; max-height:none; }.activity-item:not(:last-child):after { display:none; } }
@@ -918,6 +966,7 @@ DASHBOARD_TEMPLATE = """
                         <label class="search-box"><span>⌕</span><input id="searchInput" type="search" placeholder="ابحث بالاسم أو رقم الحساب"></label>
                         <select id="statusFilter"><option value="all">كل الحالات</option><option value="active">نشط</option><option value="blocked">محظور</option></select>
                         <button onclick="fetchUsers()" style="padding: 8px 12px; background: rgba(167,139,250,.2); border: 1px solid var(--purple); border-radius: 5px; color: var(--purple-bright); font-size: 10px; cursor: pointer;">🔄 تحديث</button>
+                        <button onclick="importFromMoka()" style="padding: 8px 12px; background: rgba(110,231,183,.2); border: 1px solid var(--green); border-radius: 5px; color: var(--green); font-size: 10px; cursor: pointer;">📥 استيراد من mokaapp</button>
                         <button onclick="syncBalances()" style="padding: 8px 12px; background: rgba(251,113,133,.2); border: 1px solid var(--coral); border-radius: 5px; color: var(--coral); font-size: 10px; cursor: pointer;">🔄 مزامنة الأرصدة</button>
                     </div>
                 </div>
@@ -1018,6 +1067,28 @@ DASHBOARD_TEMPLATE = """
                 fetchUsers();
             } catch (e) {
                 showToast('فشل المزامنة', 'error');
+            }
+        }
+
+        async function importFromMoka() {
+            const account = prompt('أدخل رقم الحساب المراد استيراده من mokaapp:');
+            if (!account) return;
+            try {
+                showToast('جاري الاستيراد...');
+                const res = await fetch('/api/import_account', {
+                    method: 'POST',
+                    headers: {'Content-Type': 'application/json'},
+                    body: JSON.stringify({account_number: account.trim()})
+                });
+                const data = await res.json();
+                if (res.ok && data.success) {
+                    showToast(data.message);
+                    fetchUsers();
+                } else {
+                    showToast(data.message || 'فشل الاستيراد', 'error');
+                }
+            } catch (e) {
+                showToast('خطأ في الاتصال', 'error');
             }
         }
 
