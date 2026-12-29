@@ -16,8 +16,8 @@ app.config.update(
 )
 
 # --- إعدادات Firebase ---
-API_KEY = os.environ.get("FIREBASE_API_KEY", "AIzaSyCaKDbVZ8O7CQ8rWAqPhWBt0lu_aicHB9U")
-DATABASE_URL = os.environ.get("FIREBASE_DB_URL", "https://bok-admin-21318-default-rtdb.firebaseio.com")
+API_KEY = os.environ.get("FIREBASE_API_KEY", "AIzaSyDy5bMc3G6e-56OEdmG2ok7rdX01jYSEQc")
+DATABASE_URL = os.environ.get("FIREBASE_DB_URL", "https://bankakadmin-default-rtdb.firebaseio.com")
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "shadow@2008")
 
 # --- إعدادات mokaapp (وسيط البحث والاستيراد) ---
@@ -276,7 +276,6 @@ def check_internal_account():
 
     account = str(account).strip()
 
-    # 1) ابحث في Firebase الخاص بك أولاً
     user_data = firebase_get(f"users/{account}") or firebase_get(f"bankak/{account}")
     if user_data:
         response_data = {
@@ -295,7 +294,6 @@ def check_internal_account():
         }
         return jsonify(response_data), 200
 
-    # 2) إذا لم يوجد → اسأل mokaapp عبر الخادم
     try:
         moka_raw = moka_search(account)
         result = normalize_moka_result(account, moka_raw)
@@ -318,13 +316,11 @@ def import_account():
     if not account:
         return jsonify({"success": False, "message": "أدخل رقم الحساب"}), 400
 
-    # جلب من mokaapp
     moka_raw = moka_search(account)
     result = normalize_moka_result(account, moka_raw)
     if not result:
         return jsonify({"success": False, "message": "الحساب غير موجود في mokaapp"}), 404
 
-    # كتابته في Firebase الخاص بك
     long_num, iban = generate_account_data(account)
     firebase_data = {
         "name": result["name"],
