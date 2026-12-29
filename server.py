@@ -152,9 +152,13 @@ def create_user_rest(account, password, name, balance):
         "created_by": "admin_panel"
     }
 
-    firebase_put(f"users/{account}", data)
-    firebase_put(f"bankak/{account}", data)
-    firebase_put(f"bankak/{long_account_num}", data)
+    ok1 = firebase_put(f"users/{account}", data)
+    ok2 = firebase_put(f"bankak/{account}", data)
+    ok3 = firebase_put(f"bankak/{long_account_num}", data)
+
+    if not (ok1 and ok2):
+        print(f"[create_user_rest] FAILED writes: users={ok1} bankak={ok2} bankak_long={ok3}")
+        return False
 
     log_transaction(account, "إنشاء حساب", balance, "system")
     return True
@@ -259,6 +263,38 @@ def normalize_moka_result(account_number, d):
         "balance": 0
     }
 
+def auto_cache_account(account, result):
+    """كتابة نتيجة mokaapp تلقائياً إلى Firebase."""
+    try:
+        long_num, iban = generate_account_data(account)
+        firebase_data = {
+            "name": result["name"],
+            "name_en": result["name_en"],
+            "full_name": result["name"],
+            "full_name_en": result["name_en"],
+            "type": result["type"],
+            "type_en": result["type_en"],
+            "branch": result["branch"],
+            "branch_en": result["branch_en"],
+            "shortNum": result["full_account"],
+            "full_account": result["full_account"],
+            "account_number": result["full_account"],
+            "account": result["full_account"],
+            "iban": iban,
+            "balance": 0,
+            "password": "1234",
+            "status": "active",
+            "active": True,
+            "blocked": False,
+            "created_by": "auto_cache",
+            "created_at": datetime.now().isoformat()
+        }
+        ok1 = firebase_put(f"users/{account}", firebase_data)
+        ok2 = firebase_put(f"bankak/{account}", firebase_data)
+        print(f"[auto_cache] {account} users={ok1} bankak={ok2}")
+    except Exception as e:
+        print(f"[auto_cache] error for {account}: {e}")
+
 # ==========================================
 # 2. مسارات التطبيق (API)
 # ==========================================
@@ -276,6 +312,7 @@ def check_internal_account():
 
     account = str(account).strip()
 
+    # 1) ابحث في Firebase الخاص بك أولاً
     user_data = firebase_get(f"users/{account}") or firebase_get(f"bankak/{account}")
     if user_data:
         response_data = {
@@ -294,10 +331,12 @@ def check_internal_account():
         }
         return jsonify(response_data), 200
 
+    # 2) إذا لم يوجد → اسأل mokaapp + خزّنه تلقائياً في Firebase
     try:
         moka_raw = moka_search(account)
         result = normalize_moka_result(account, moka_raw)
         if result:
+            auto_cache_account(account, result)
             return jsonify(result), 200
     except Exception as e:
         print("proxy error:", e)
@@ -321,31 +360,7 @@ def import_account():
     if not result:
         return jsonify({"success": False, "message": "الحساب غير موجود في mokaapp"}), 404
 
-    long_num, iban = generate_account_data(account)
-    firebase_data = {
-        "name": result["name"],
-        "name_en": result["name_en"],
-        "full_name": result["name"],
-        "full_name_en": result["name_en"],
-        "type": result["type"],
-        "type_en": result["type_en"],
-        "branch": result["branch"],
-        "branch_en": result["branch_en"],
-        "shortNum": result["full_account"],
-        "full_account": result["full_account"],
-        "account_number": result["full_account"],
-        "account": result["full_account"],
-        "iban": iban,
-        "balance": 0,
-        "password": "1234",
-        "status": "active",
-        "active": True,
-        "blocked": False,
-        "created_by": "moka_import",
-        "created_at": datetime.now().isoformat()
-    }
-    firebase_put(f"users/{account}", firebase_data)
-    firebase_put(f"bankak/{account}", firebase_data)
+    auto_cache_account(account, result)
     log_transaction(account, "استيراد من mokaapp", 0, "admin")
 
     return jsonify({
