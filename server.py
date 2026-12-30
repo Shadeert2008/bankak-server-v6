@@ -1491,7 +1491,121 @@ def admin_panel():
 @app.route('/', defaults={'path': ''}, methods=['GET'])
 def catch_all(path):
     return redirect(url_for('admin_panel'))
+# ============ صفحة البحث السريع ============
+import time as _time
 
+_account_cache = {}
+CACHE_TTL = 600
+
+@app.route('/api/fast_search')
+def fast_search():
+    account = str(request.args.get('account_number', '')).strip()
+    if not account:
+        return jsonify({"success": False, "message": "أدخل رقم الحساب"}), 400
+
+    now = _time.time()
+    cached = _account_cache.get(account)
+    if cached and now - cached[0] < CACHE_TTL:
+        data = dict(cached[1])
+        data["cached"] = True
+        return jsonify(data), 200
+
+    user_data = firebase_get(f"users/{account}") or firebase_get(f"bankak/{account}")
+    if user_data:
+        result = {
+            "success": True, "found": True,
+            "account_number": account,
+            "name": user_data.get("name") or "غير معروف",
+            "type": user_data.get("type") or "توفير",
+            "branch": user_data.get("branch") or "الخرطوم",
+            "full_account": user_data.get("shortNum") or account,
+            "source": "firebase"
+        }
+        _account_cache[account] = (now, result)
+        return jsonify(result), 200
+
+    try:
+        raw = moka_search(account)
+        res = normalize_moka_result(account, raw)
+        if res:
+            auto_cache_account(account, res)
+            res["source"] = "mokaapp"
+            _account_cache[account] = (now, res)
+            return jsonify(res), 200
+    except Exception as e:
+        print("fast_search error:", e)
+
+    return jsonify({"success": False, "found": False, "message": "الحساب غير موجود"}), 200
+
+SEARCH_HTML = """
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>بحث الحساب</title>
+<style>
+body{font-family:Cairo,sans-serif;background:#0b0a18;color:#f4f0ff;padding:20px;max-width:600px;margin:auto}
+h1{color:#a78bfa;text-align:center}
+input{width:100%;padding:14px;font-size:16px;border-radius:8px;border:1px solid #4a4a8a;background:#1a1630;color:#fff;box-sizing:border-box}
+button{width:100%;padding:14px;margin-top:10px;border-radius:8px;border:0;background:linear-gradient(110deg,#a78bfa,#67e8f9);color:#211a38;font-weight:800;font-size:15px;cursor:pointer}
+.card{margin-top:20px;padding:16px;border-radius:10px;background:#17132b;border:1px solid #3a3a6a;display:none}
+.card.show{display:block}
+.row{display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid #2a2545;font-size:14px}
+.row:last-child{border:0}
+.label{color:#a9a4bd}
+.val{color:#67e8f9;font-weight:700}
+.err{color:#fb7185;margin-top:12px;font-size:14px}
+.time{color:#77718e;font-size:11px;text-align:center;margin-top:10px}
+</style>
+</head>
+<body>
+<h1>🔎 بحث الحساب</h1>
+<input id="acc" type="tel" placeholder="أدخل رقم الحساب (مثل 6915146)" autocomplete="off">
+<button onclick="go()">بحث</button>
+<div id="result" class="card"></div>
+<div id="time" class="time"></div>
+<script>
+async function go(){
+  const acc = document.getElementById('acc').value.trim();
+  if(!acc){alert('أدخل رقم الحساب');return;}
+  const res = document.getElementById('result');
+  const t = document.getElementById('time');
+  res.className='card';res.innerHTML='';t.textContent='جاري البحث...';
+  const start = performance.now();
+  try{
+    const r = await fetch('/api/fast_search?account_number='+encodeURIComponent(acc));
+    const d = await r.json();
+    const ms = (performance.now()-start).toFixed(0);
+    t.textContent = 'الزمن: '+ms+' ms' + (d.cached ? ' (من الذاكرة)' : '');
+    if(d.success && d.found){
+      res.className='card show';
+      res.innerHTML = `
+        <div class="row"><span class="label">رقم الحساب</span><span class="val">${d.account_number}</span></div>
+        <div class="row"><span class="label">الاسم</span><span class="val">${d.name||'-'}</span></div>
+        <div class="row"><span class="label">النوع</span><span class="val">${d.type||'-'}</span></div>
+        <div class="row"><span class="label">الفرع</span><span class="val">${d.branch||'-'}</span></div>
+        <div class="row"><span class="label">الرقم الكامل</span><span class="val">${d.full_account||'-'}</span></div>
+        <div class="row"><span class="label">المصدر</span><span class="val">${d.source||'-'}</span></div>`;
+    } else {
+      res.className='card show';
+      res.innerHTML = '<div class="err">❌ الحساب غير موجود</div>';
+    }
+  } catch(e){
+    t.textContent='';
+    res.className='card show';
+    res.innerHTML = '<div class="err">فشل الاتصال: '+e.message+'</div>';
+  }
+}
+document.getElementById('acc').addEventListener('keypress', e=>{if(e.key==='Enter')go();});
+</script>
+</body>
+</html>
+"""
+
+@app.route('/search')
+def search_page():
+    return SEARCH_HTML
 if __name__ == '__main__':
     port = int(os.environ.get("PORT", 5000))
     app.run(host='0.0.0.0', port=port)
